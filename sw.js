@@ -1,6 +1,6 @@
 // Network-first service worker: always serves the latest version when online,
 // falls back to the last good copy so the clock still launches without Wi-Fi.
-const CACHE = 'aod-clock-v1';
+const CACHE = 'aod-clock-v2';
 const ASSETS = [
   './',
   'index.html',
@@ -18,7 +18,7 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -33,7 +33,9 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(req)
+    // Sub-resources revalidate with the server (cheap 304s) so a new deploy shows up on the
+    // next launch. Navigations must be fetched as-is: a navigate Request can't take options.
+    (req.mode === 'navigate' ? fetch(req) : fetch(req.url, { cache: 'no-cache' }))
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();

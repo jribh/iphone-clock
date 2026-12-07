@@ -187,6 +187,7 @@ function tick() {
     pixelShift(d);
   }
   if (d.getSeconds() % 10 === 0) applyTheme(d);
+  if (sizeDrifted()) layoutNow();
   clearTimeout(timer);
   timer = setTimeout(tick, 1000 - (Date.now() % 1000) + 20);
 }
@@ -410,16 +411,34 @@ $('#geo').addEventListener('click', () => {
 
 /* ---------------- resize ---------------- */
 
+// iOS can report the pre-rotation size for a while after `resize` / `orientationchange`
+// fire, so layout is re-checked from several directions rather than trusting one event.
+function layoutNow() {
+  env = readEnv();
+  cur?.layout(env);
+}
 let rz = 0;
 function relayout() {
   clearTimeout(rz);
-  rz = setTimeout(() => {
-    env = readEnv();
-    cur?.layout(env);
-  }, 60);
+  rz = setTimeout(layoutNow, 60);
 }
-addEventListener('resize', relayout);
-addEventListener('orientationchange', () => setTimeout(relayout, 250));
+// After a rotation, re-measure a few times while the rotation animation settles.
+function settle() {
+  relayout();
+  for (const ms of [150, 400, 800, 1500]) setTimeout(layoutNow, ms);
+}
+addEventListener('resize', settle);
+addEventListener('orientationchange', settle);
+screen.orientation?.addEventListener?.('change', settle);
+window.visualViewport?.addEventListener('resize', relayout);
+if ('ResizeObserver' in window) new ResizeObserver(relayout).observe($('#stage'));
+
+// Safety net, checked every tick: if the screen size no longer matches the
+// last layout, lay out again. The clock can never stay stranded off-centre.
+function sizeDrifted() {
+  const { width, height } = $('#stage').getBoundingClientRect();
+  return Math.abs(width - env.w) > 1 || Math.abs(height - env.h) > 1;
+}
 
 /* ---------------- boot ---------------- */
 
