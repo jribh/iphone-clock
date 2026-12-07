@@ -359,6 +359,29 @@ export const TEMPLATES = [
   { s: 'monthend', p: DAY, t: '{month} wraps up today, {name}: {time}, *tie* loose ends.' },
 ];
 
+// Second sentences: a live fact appended to the message when it fits, so the board
+// carries a little more information. Same conditions as templates.
+export const TAILS = [
+  { t: 'Outside: {temp} and {cond}.' },
+  { t: "It's {temp} out, feels like {feels}." },
+  { p: ['early', 'morning', 'midday'], t: 'Today: high of {hi}, low of {lo}.' },
+  { p: ['afternoon', 'evening', 'night', 'late'], t: 'Tomorrow peaks at {hiTmrw}.' },
+  { f: ['rainLater'], t: 'Rain odds in the next hours: {rain}.' },
+  { f: ['light'], p: ['morning', 'midday', 'afternoon'], t: 'Sunset today is at {sunset}.' },
+  { f: ['sunsetSoon'], t: 'Sunset is at {sunset}, catch it.' },
+  { f: ['beforeSunrise'], t: 'Sunrise comes at {sunrise}.' },
+  { f: ['windy'], t: 'Wind is gusting at {wind}.' },
+  { f: ['uvHigh'], t: 'UV index today: {uv}.' },
+  { p: ['early', 'morning', 'midday', 'afternoon', 'evening'], t: 'Today is {dayPct} done already.' },
+  { t: '{month} is {monthPct} done.' },
+  { t: '{year} is {yearPct} done.' },
+  { t: 'This is week {week} of 52.' },
+  { t: 'Only {left} days left in {year}.' },
+  { t: "It's day {doy} of {year}." },
+  { p: ['early', 'morning'], t: 'You get {daylight} of daylight today.' },
+  { d: [5], t: 'The weekend starts in {wknd}.' },
+];
+
 // Data tokens glow bright; context words ({day}, {month}, {year}) stay normal.
 const QUIET = new Set(['day', 'month', 'year']);
 
@@ -368,6 +391,7 @@ const hash = (s) => {
   return (h >>> 0).toString(36);
 };
 TEMPLATES.forEach((t) => (t.id = hash(t.t)));
+TAILS.forEach((t) => (t.id = hash(t.t)));
 
 /* ---------------- context ---------------- */
 
@@ -421,6 +445,7 @@ export function context(d, { name, hour24, weather, sun }) {
     week: String(isoWeek(d)),
     monthPct: `${Math.round((date / daysInMonth) * 100)}%`,
     yearPct: `${Math.round((doy / daysInYear) * 100)}%`,
+    dayPct: `${Math.round((h / 24) * 100)}%`,
   };
   if (dow === 5 && h < 22) tokens.wknd = `${Math.ceil(24 - h)} hours`;
 
@@ -521,9 +546,10 @@ const SHORT_END = new Set(['a', 'an', 'the', 'to', 'of', 'and', 'or', 'at', 'is'
 /**
  * Break chars into left-aligned lines for a cols×rows board.
  *
- * The number of lines always has the same parity as `rows`, so the block sits exactly
- * in the vertical middle; the fewest such lines that fit are used. Among the ways to
- * break, the most even line lengths win, avoiding lines that end on "the", "a"…
+ * The fewest lines that fit are used (the board shows only those rows, so the block is
+ * always centred). Lines are filled
+ * across the board (ragged right), avoiding a stub last line and lines that end on
+ * "the", "a"…
  */
 export function layout(chars, cols, rows) {
   const words = [];
@@ -539,7 +565,7 @@ export function layout(chars, cols, rows) {
   const lens = words.map((w) => w.length);
   const lineLen = (a, b) => lens.slice(a, b).reduce((x, y) => x + y, 0) + (b - a - 1);
 
-  for (let L = rows % 2 || 2; L <= rows; L += 2) {
+  for (let L = 1; L <= rows; L++) {
     if (L > words.length) break;
     let best = null;
     const go = (start, left, acc) => {
@@ -547,8 +573,10 @@ export function layout(chars, cols, rows) {
         if (lineLen(start, lens.length) > cols) return;
         const lines = [...acc, [start, lens.length]];
         const ls = lines.map(([a, b]) => lineLen(a, b));
-        const mean = ls.reduce((x, y) => x + y, 0) / ls.length;
-        let score = ls.reduce((sc, l) => sc + (l - mean) ** 2, 0);
+        // Fill every line across the board; the last may be shorter, but not a stub.
+        let score = ls.slice(0, -1).reduce((sc, l) => sc + (cols - l) ** 2, 0);
+        const last = ls[ls.length - 1];
+        if (lines.length > 1 && last < cols / 3) score += 60 + (cols / 3 - last) ** 2;
         lines.forEach(([a, b]) => {
           if (b - a > 1 && SHORT_END.has(text[b - 1].toLowerCase())) score += 6;
         });
@@ -580,6 +608,26 @@ export function layout(chars, cols, rows) {
 const WORST_TIME = { false: '12:59pm', true: '23:59' };
 
 /** Would `t` fit on the board for the whole slot (allowing for the longest time string)? */
+const PLAIN = new Set(['name', 'time']);
+const WORST_TOKENS = (c) => ({ ...c.tokens, time: WORST_TIME[!!c.hour24] });
+
+/**
+ * The full message: template `t` plus, when it fits, one live fact from TAILS that
+ * doesn't repeat what the template already says. `seed` keeps the choice stable.
+ */
+export function compose(t, c, cols, rows, seed = '') {
+  const own = new Set(tokensOf(t).filter((k) => !PLAIN.has(k)));
+  const dull = (k) => /^(0|100)%$/.test(c.tokens[k]); // "2026 is 0% done"
+  const tails = TAILS.filter((x) => applies(x, c) && !tokensOf(x).some((k) => own.has(k) || dull(k)))
+    .map((x) => ({ x, r: hash(seed + x.id) }))
+    .sort((a, b) => (a.r < b.r ? -1 : 1));
+  for (const { x } of tails) {
+    const join = (tokens) => [...fill(t, tokens), { ch: ' ', hi: false }, ...fill(x, tokens)];
+    if (layout(join(WORST_TOKENS(c)), cols, rows)) return join(c.tokens);
+  }
+  return fill(t, c.tokens);
+}
+
 export function fits(t, c, cols, rows) {
   const tokens = { ...c.tokens, time: WORST_TIME[!!c.hour24] };
   return !!layout(fill(t, tokens), cols, rows);

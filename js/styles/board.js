@@ -1,4 +1,4 @@
-// Style 3 — "Message Board": a 15×5 character LCD in the same dot-matrix look as
+// Style 3 — "Message Board": a 19-column character LCD in the same dot-matrix look as
 // style 2, showing a personal, context-aware one-liner (see messages.js) that
 // changes every 2–2.5 hours. Names, times and data glow bright; the rest glows less.
 //
@@ -7,13 +7,13 @@
 
 import { lit } from '../font5x7.js';
 import { div, shade, rgb } from '../util.js';
-import { context, choose, applies, fits, fill, layout, byId } from '../messages.js';
+import { context, choose, applies, fits, compose, layout, byId } from '../messages.js';
 import { getWeather, onWeather } from '../weather.js';
 import { sunTimes } from '../sun.js';
 
-const COLS = 15;
-const ROWS = 5;
-const ROW_GAP = 2;   // empty dot rows between lines of text
+const COLS = 19;
+const ROWS = 6;     // at most; the board shows as many rows as the message needs
+const ROW_GAP = 1.5; // gap between lines of text, in dot pitches
 const DOT = 0.81;    // dot size / pitch, as style 2
 const STORE = 'aod-clock/board';
 const MEMORY = 240;  // how many past messages to avoid repeating (~3 weeks of slots)
@@ -55,6 +55,7 @@ export default {
     let time = null;
     let shownId = null;
     let raf = 0;
+    let used = ROWS;   // rows the current message occupies
 
     /* ---------- choosing & showing the message ---------- */
 
@@ -78,7 +79,7 @@ export default {
         st = { slot: c.slot.key, id: t.id, at: Date.now(), wx: !!weather, recent };
         saveState(st);
       }
-      const lines = layout(fill(t, c.tokens), COLS, ROWS);
+      const lines = layout(compose(t, c, COLS, ROWS, st.slot), COLS, ROWS);
       if (!lines) return;
       show(lines, t.id === shownId ? 'fade' : 'type');
       shownId = t.id;
@@ -86,9 +87,9 @@ export default {
 
     function show(lines, mode) {
       const target = cells.map(() => ({ ch: ' ', hi: false }));
-      const top = (ROWS - lines.length) / 2; // same parity as ROWS: always a whole row
+      used = lines.length;
       lines.forEach((line, r) => {
-        line.forEach((c, i) => (target[(top + r) * COLS + i] = c)); // left-aligned
+        line.forEach((c, i) => (target[r * COLS + i] = c)); // left-aligned
       });
 
       const now = performance.now();
@@ -140,9 +141,12 @@ export default {
       const lvl = (hi) => (hi ? colors.hi : colors.lo);
       let busy = false;
 
+      // Only the rows in use are drawn, shifted so they sit in the vertical middle.
+      const shift = Math.round(((ROWS - used) / 2) * (7 + ROW_GAP) * P);
       cells.forEach((cell, i) => {
+        if (Math.floor(i / COLS) >= used) return;
         const x0 = M + (i % COLS) * 6 * P;
-        const y0 = M + Math.floor(i / COLS) * (7 + ROW_GAP) * P;
+        const y0 = M + shift + Math.round(Math.floor(i / COLS) * (7 + ROW_GAP) * P); // whole device pixels
         let a = 0; // fade-out progress of the old glyph (1 = gone)
         let b = 1; // fade-in progress of the new glyph
         if (cell.from) {
@@ -203,7 +207,7 @@ export default {
         const sigma = 0.32 * D;
         const M = Math.ceil(sigma * 3.2); // room for the bloom
         const W = ((COLS - 1) * 6 + 4) * P + D;
-        const H = ((ROWS - 1) * (7 + ROW_GAP) + 6) * P + D;
+        const H = Math.round((ROWS - 1) * (7 + ROW_GAP) * P) + 6 * P + D;
         g = { P, D, M, rad: Math.max(1, D * 0.14) };
         for (const cv of [base, glow]) {
           cv.width = W + 2 * M;
