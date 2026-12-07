@@ -1,0 +1,274 @@
+/* ------------------------------------------------------------------
+   Always-on clock: true-black OLED canvas
+   ------------------------------------------------------------------ */
+
+@font-face {
+  /* Fallback for non-Apple browsers only. On iPhone/Mac, ui-rounded
+     (SF Pro Rounded) wins and this file is never downloaded. */
+  font-family: "Nunito Clock";
+  src: url("../fonts/nunito-black-digits.woff2") format("woff2");
+  font-weight: 900;
+  font-display: block;
+}
+
+:root {
+  color-scheme: dark;
+  --hud-fg: #8e8e93;
+  --hud-hi: #f2f2f7;
+  --hud-line: #1c1c1e;
+  --hud-btn: #0e0e10;
+  --hud-sel: #2c2c2e;
+}
+
+body.is-night {
+  --hud-fg: #7a1a1a;
+  --hud-hi: #c42020;
+  --hud-line: #1a0606;
+  --hud-btn: #0a0202;
+  --hud-sel: #2a0808;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  height: 100%;
+  background: #000;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  position: fixed;
+  inset: 0;
+  color: var(--hud-fg);
+  font: 13px/1.3 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+#stage {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: #000;
+  transition: opacity .4s ease;
+}
+body.hud-open #stage { opacity: .28; }
+
+/* Burn-in protection: the whole clock drifts a few pixels every minute. */
+#shift {
+  position: absolute;
+  inset: 0;
+  transition: transform 6s ease-in-out;
+}
+
+.layer {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.layer.sliding { transition: transform .55s cubic-bezier(.2, .8, .2, 1), opacity .45s ease; }
+
+#safe-probe {
+  position: fixed;
+  visibility: hidden;
+  pointer-events: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+/* ------------------------------------------------------------------
+   Style: Float (rounded colour numerals)
+   ------------------------------------------------------------------ */
+
+.float svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.float .slot {
+  mix-blend-mode: screen;
+  transition: transform .8s cubic-bezier(.34, 1.36, .5, 1);
+}
+.float .slot.instant { transition: none; }
+.float .world.ready { transition: transform .8s cubic-bezier(.34, 1.2, .5, 1); }
+.float text {
+  font-family: ui-rounded, "SF Pro Rounded", "Nunito Clock", "Arial Rounded MT Bold", system-ui, sans-serif;
+  font-weight: 900;
+  transition: fill 2s linear;
+}
+.float .s-h1 text { fill: var(--h1); }
+.float .s-h2 text { fill: var(--h2); }
+.float .s-m1 text { fill: var(--m1); }
+.float .s-m2 text { fill: var(--m2); }
+.float .colon circle { fill: var(--colon); transition: fill 2s linear; }
+
+.float .pop { transform-box: view-box; transform-origin: 0 0; }
+.float .pop.in  { animation: float-in .75s cubic-bezier(.3, 1.45, .45, 1) both; }
+.float .pop.out { animation: float-out .4s cubic-bezier(.5, 0, .9, .4) both; }
+
+/* Units here are glyph-local (font-size 100), so 16px ≈ 0.16 em. */
+@keyframes float-in {
+  from { transform: translateY(16px) scale(.35) rotate(-14deg); opacity: 0; }
+  40%  { opacity: 1; }
+  to   { transform: none; opacity: 1; }
+}
+@keyframes float-out {
+  to { transform: translateY(-12px) scale(.55) rotate(10deg); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .float .pop.in { animation: none; }
+  .float .pop.out { animation: none; opacity: 0; }
+  .float .slot, .float .world.ready, .layer.sliding, #shift { transition: none; }
+}
+
+/* ------------------------------------------------------------------
+   Style: Dot matrix (5x7 LED)
+   ------------------------------------------------------------------ */
+
+.matrix .mx { position: absolute; left: 0; top: 0; }
+.matrix .ch {
+  position: absolute;
+  display: grid;
+  grid-template-columns: repeat(5, var(--d));
+  grid-auto-rows: var(--d);
+  gap: var(--g);
+}
+.matrix .dot {
+  width: var(--d);
+  height: var(--d);
+  border-radius: calc(var(--d) * .14);
+  background-color: var(--unlit);
+  transition: background-color .5s ease, box-shadow .5s ease;
+  transition-delay: calc(var(--r, 0) * 35ms);
+}
+.matrix .dot.on {
+  position: relative;
+  z-index: 1;
+  background-color: var(--lit);
+  /* Bloom fitted to the reference: one Gaussian halo, sigma ≈ 0.26 × pitch. */
+  box-shadow: 0 0 calc(var(--d) * .64) rgba(var(--glow), var(--ga));
+}
+.matrix .colon {
+  position: absolute;
+  z-index: 1;
+}
+.matrix .label { transition: opacity .6s ease; }
+.matrix .label.hidden { opacity: 0; }
+
+/* ------------------------------------------------------------------
+   Pager dots
+   ------------------------------------------------------------------ */
+
+#pager {
+  position: fixed;
+  left: 50%;
+  bottom: max(10px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px;
+  opacity: 0;
+  transition: opacity .6s ease;
+  pointer-events: none;
+}
+#pager.show { opacity: 1; transition-duration: .15s; }
+#pager i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hud-line);
+  transition: background .3s;
+}
+#pager i.on { background: var(--hud-fg); }
+
+/* ------------------------------------------------------------------
+   Settings HUD
+   ------------------------------------------------------------------ */
+
+#hud {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  opacity: 0;
+  transition: opacity .25s ease;
+}
+#hud[hidden] { display: none; }
+body.hud-open #hud { opacity: 1; }
+
+#hud .panel {
+  width: min(460px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  background: #000;
+  border: 1px solid var(--hud-line);
+  border-radius: 18px;
+  padding: 6px 16px;
+  touch-action: manipulation;
+}
+#hud .row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  border-top: 1px solid var(--hud-line);
+}
+#hud .row.head { border-top: 0; color: var(--hud-hi); font-weight: 600; }
+#hud .hint { color: var(--hud-fg); font-weight: 400; }
+#hud .row.status { min-height: 32px; font-size: 12px; justify-content: flex-start; }
+
+#hud button, #hud input {
+  font: inherit;
+  color: var(--hud-fg);
+  background: var(--hud-btn);
+  border: 1px solid var(--hud-line);
+}
+#hud .seg { display: flex; }
+#hud .seg button {
+  padding: 4px 11px;
+  border-radius: 0;
+  margin-left: -1px;
+}
+#hud .seg button:first-child { border-radius: 8px 0 0 8px; margin-left: 0; }
+#hud .seg button:last-child { border-radius: 0 8px 8px 0; }
+#hud .seg button.sel, #hud .btn.sel { background: var(--hud-sel); color: var(--hud-hi); }
+#hud .btn { padding: 4px 11px; border-radius: 8px; }
+#hud .times { display: flex; align-items: center; gap: 6px; }
+#hud input[type="time"] {
+  padding: 3px 6px;
+  border-radius: 8px;
+  color-scheme: dark;
+  min-width: 84px;
+}
+#hud input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 150px;
+  height: 22px;
+  border: 0;
+  background: transparent;
+}
+#hud input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--hud-line);
+}
+#hud input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: var(--hud-fg);
+}
+#hud input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: var(--hud-line); }
+#hud input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--hud-fg); }

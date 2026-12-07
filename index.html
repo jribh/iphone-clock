@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Clock">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
+  <meta name="format-detection" content="telephone=no">
+  <title>Clock</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <main id="stage">
+    <div id="shift"></div>
+  </main>
+
+  <div id="pager" aria-hidden="true"></div>
+
+  <div id="hud" hidden>
+    <div class="panel" role="dialog" aria-label="Clock settings">
+      <div class="row head">
+        <span id="hud-style">Clock</span>
+        <span class="hint">Swipe to change style</span>
+      </div>
+      <div class="row">
+        <span>Night mode</span>
+        <div class="seg" data-key="nightMode">
+          <button data-v="auto">Auto</button><button data-v="off">Off</button><button data-v="on">On</button>
+        </div>
+      </div>
+      <div class="row">
+        <span>Night hours</span>
+        <div class="times">
+          <input type="time" id="nightStart" aria-label="Night starts"><span>to</span><input type="time" id="nightEnd" aria-label="Night ends">
+        </div>
+      </div>
+      <div class="row">
+        <span>Night brightness</span>
+        <input type="range" id="nightLevel" min="15" max="100" step="5" aria-label="Night brightness">
+      </div>
+      <div class="row">
+        <span>Warm evening from sunset</span>
+        <button id="geo" class="btn">Use location</button>
+      </div>
+      <div class="row">
+        <span>Time format</span>
+        <div class="seg" data-key="hour24">
+          <button data-v="0">12h</button><button data-v="1">24h</button>
+        </div>
+      </div>
+      <div class="row status" id="status"></div>
+    </div>
+  </div>
+
+  <span id="safe-probe" aria-hidden="true"></span>
+</body>
+</html>
