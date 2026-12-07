@@ -7,7 +7,7 @@ Pure-black background so unlit pixels stay off, red night palette, burn-in prote
 
 | Float | Dot Matrix | Message Board |
 | --- | --- | --- |
-| Heavy rounded numerals in pink, lavender and purple; grey colon dots blend where they overlap a digit. Uses the system SF Pro Rounded on Apple devices. | 5×7 LED digits (HD44780 character set, slashed zero) with dim unlit cells, a fitted bloom on lit dots, and a small AM/PM label. | An 18×4 character LCD in the same dot-matrix look, showing a one-line message for you that changes every 2–2.5 hours. Your name, the time and live data glow bright; the rest glows dimmer. |
+| Heavy rounded numerals in pink, lavender and purple; grey colon dots blend where they overlap a digit. Uses the system SF Pro Rounded on Apple devices. | 5×7 LED digits (HD44780 character set, slashed zero) with dim unlit cells, a fitted bloom on lit dots, and a small AM/PM label. | A 15×5 character LCD in the same dot-matrix look, showing a one-line message for you that changes every 2–2.5 hours. Your name, the time and live data glow bright; the rest glows dimmer. |
 
 ## Set up on the iPhone
 
@@ -35,7 +35,7 @@ Each message is one sentence with your name and the current time, picked from ab
 
 - **Variety:** the last 240 messages (about three weeks) are avoided, while the least-recent quarter of options stays in play so the order never becomes a fixed rotation. Special dates and notable weather (rain, snow, heat, high UV, a perfect day, sunset soon) get priority.
 - **Weather:** from [Open-Meteo](https://open-meteo.com) (free, no account), refreshed every 30 minutes, only after you tap **Use location**. Only the rounded coordinates are sent. Without a location, messages use time, day and date only. °F/mph in US time zones, °C/km/h elsewhere.
-- **Layout:** lines are balanced and only 2 or 4 lines are used, so the text block is always exactly centred vertically. Each line is centred on the grid, and when a line has an odd number of spare cells, an extra space goes after a full stop or comma to keep it exactly centred.
+- **Layout:** left-aligned, with balanced line lengths. Only 3 or 5 lines are used, so the text block is always exactly centred vertically.
 - Your name lives in `DEFAULTS.name` in `js/app.js`. Messages are in `js/messages.js` (`{token}` and `*words*` glow bright).
 
 ## What it does for the OLED

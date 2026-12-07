@@ -1,4 +1,4 @@
-// Style 3 — "Message Board": an 18×4 character LCD in the same dot-matrix look as
+// Style 3 — "Message Board": a 15×5 character LCD in the same dot-matrix look as
 // style 2, showing a personal, context-aware one-liner (see messages.js) that
 // changes every 2–2.5 hours. Names, times and data glow bright; the rest glows less.
 //
@@ -11,8 +11,8 @@ import { context, choose, applies, fits, fill, layout, byId } from '../messages.
 import { getWeather, onWeather } from '../weather.js';
 import { sunTimes } from '../sun.js';
 
-const COLS = 18;
-const ROWS = 4;
+const COLS = 15;
+const ROWS = 5;
 const ROW_GAP = 2;   // empty dot rows between lines of text
 const DOT = 0.81;    // dot size / pitch, as style 2
 const STORE = 'aod-clock/board';
@@ -86,10 +86,9 @@ export default {
 
     function show(lines, mode) {
       const target = cells.map(() => ({ ch: ' ', hi: false }));
-      const top = (ROWS - lines.length) / 2; // lines.length is 2 or 4: always a whole row
+      const top = (ROWS - lines.length) / 2; // same parity as ROWS: always a whole row
       lines.forEach((line, r) => {
-        const off = Math.floor((COLS - line.length) / 2);
-        line.forEach((c, i) => (target[(top + r) * COLS + off + i] = c));
+        line.forEach((c, i) => (target[(top + r) * COLS + i] = c)); // left-aligned
       });
 
       const now = performance.now();
@@ -198,7 +197,7 @@ export default {
         const dpr = window.devicePixelRatio || 1;
         const wP = (COLS - 1) * 6 + 4 + DOT; // board size in pitches
         const hP = (ROWS - 1) * (7 + ROW_GAP) + 6 + DOT;
-        const p = Math.min((env.box.w * 0.96) / wP, (env.box.h * 0.92) / hP);
+        const p = Math.min((env.box.w * 0.97) / wP, (env.box.h * 0.97) / hP);
         const P = Math.max(3, Math.floor(p * dpr));
         const D = Math.round(P * DOT);
         const sigma = 0.32 * D;
