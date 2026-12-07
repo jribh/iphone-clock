@@ -2,13 +2,15 @@ import { sunTimes } from './sun.js';
 import { clamp } from './util.js';
 import Float from './styles/float.js';
 import Matrix from './styles/matrix.js';
+import Board from './styles/board.js';
 
 // To add a clock style: write a module with { id, name, create() } and list it here.
-const STYLES = [Float, Matrix];
+const STYLES = [Float, Matrix, Board];
 
 const KEY = 'aod-clock/settings';
 const DEFAULTS = {
   style: 'float',
+  name: 'Jribh',       // used by the message board
   nightMode: 'auto',   // auto | on | off
   nightStart: '22:00',
   nightEnd: '07:00',
@@ -54,7 +56,7 @@ function now() {
   }
   return d;
 }
-const timeOf = (d) => ({ h: d.getHours(), m: d.getMinutes(), hour24: settings.hour24 });
+const timeOf = (d) => ({ h: d.getHours(), m: d.getMinutes(), hour24: settings.hour24, date: d, name: settings.name, geo: settings.geo });
 const toMin = (hhmm) => {
   const [h, m] = String(hhmm).split(':').map(Number);
   return ((h || 0) * 60 + (m || 0)) % 1440;
@@ -386,6 +388,7 @@ $('#geo').addEventListener('click', () => {
     save();
     applyTheme();
     syncHud();
+    cur.update(timeOf(now()));
     return;
   }
   if (!navigator.geolocation) {
@@ -400,6 +403,7 @@ $('#geo').addEventListener('click', () => {
       save();
       applyTheme();
       syncHud();
+      cur.update(timeOf(now())); // weather for the message board
     },
     () => {
       btn.textContent = 'Denied';

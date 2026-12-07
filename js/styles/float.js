@@ -13,19 +13,58 @@ const STACK = 'ui-rounded, "SF Pro Rounded", "Nunito Clock", "Arial Rounded MT B
 const WEIGHT = 900;
 const REF = 100; // font size the layout is computed at (then scaled)
 
-const GAP = { dc: 0.017, cd: -0.074, dd: -0.058 };   // ink-to-ink gaps: digit→colon, colon→digit, digit→digit
+const GAP = { dc: -0.01, cd: -0.11, dd: -0.12 };     // ink-to-ink gaps: digit→colon, colon→digit, digit→digit
 const DOT = { d: 0.248, y1: 0.26, y2: 0.715 };       // colon dot diameter and centre heights (from digit top)
 const ROT = { h1: -2.5, h2: 1.5, m1: -4.4, m2: 5 };  // resting tilt per position, degrees
 const FILL = 0.70;                                    // digit height as a share of screen height (width permitting)
 
+// Night: pure deep reds (no green, so nothing reads orange on OLED), varied only in depth.
 const PALETTE = {
   day:   { h1: [169, 48, 169], h2: [225, 107, 181], m1: [170, 144, 254], m2: [169, 48, 169], colon: [138, 138, 138] },
-  night: { h1: [125, 8, 30],   h2: [170, 20, 40],   m1: [205, 30, 30],   m2: [125, 8, 30],   colon: [95, 14, 14] },
+  night: { h1: [105, 0, 14],   h2: [150, 0, 20],    m1: [180, 0, 16],    m2: [105, 0, 14],   colon: [70, 0, 8] },
 };
 
 const ORDER = ['h1', 'h2', 'colon', 'm1', 'm2'];
 const live = new Set();
 let metrics = null;
+let precise = null; // ink bounds measured from rasterised glyphs, when canvas text can't be trusted
+
+// Fallback ink measurement: render each digit in an SVG image (system fonts such as
+// ui-rounded work there), draw it to a canvas and scan the pixels for its bounds.
+async function measureByRaster() {
+  const S = 2 * REF;
+  const ox = S / 2;
+  const oy = S * 1.5;
+  const c = document.createElement('canvas');
+  c.width = c.height = S * 2;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const family = STACK.replace(/"/g, "'");
+  const out = {};
+  for (const ch of '0123456789') {
+    const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="${S * 2}" height="${S * 2}"><text x="${ox}" y="${oy}" font-size="${S}" font-weight="${WEIGHT}" style="font-family:${family}">${ch}</text></svg>`;
+    const img = new Image();
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(doc)}`;
+    await img.decode();
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.drawImage(img, 0, 0);
+    const { data } = ctx.getImageData(0, 0, c.width, c.height);
+    let x0 = Infinity, x1 = -1, y0 = Infinity, y1 = -1;
+    for (let y = 0; y < c.height; y++) {
+      for (let x = 0; x < c.width; x++) {
+        if (data[(y * c.width + x) * 4 + 3] > 24) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+    }
+    if (x1 < 0) throw new Error('blank glyph');
+    const k = REF / S;
+    out[ch] = { l: (x0 - ox) * k, r: (x1 + 1 - ox) * k, a: (oy - y0) * k, d: (y1 + 1 - oy) * k };
+  }
+  return out;
+}
 
 function measure() {
   const ctx = document.createElement('canvas').getContext('2d');
@@ -45,9 +84,24 @@ function measure() {
   }
   probe.remove();
 
+  if (new URLSearchParams(location.search).has('raster')) canvasAgrees = false; // test hook
   if (!canvasAgrees) {
-    // The canvas picked a different font than the page; approximate ink from advance widths.
-    for (const ch in m) Object.assign(m[ch], { l: m[ch].w * 0.07, r: m[ch].w * 0.93, a: REF * 0.71, d: REF * 0.012 });
+    // The canvas picked a different font than the page. Use rasterised ink bounds if we
+    // have them; until then, approximate from advance widths and measure in the background.
+    if (precise) for (const ch in m) Object.assign(m[ch], precise[ch]);
+    else {
+      for (const ch in m) Object.assign(m[ch], { l: m[ch].w * 0.07, r: m[ch].w * 0.93, a: REF * 0.71, d: REF * 0.012 });
+      if (precise === null) {
+        precise = false; // in flight
+        measureByRaster()
+          .then((p) => {
+            precise = p;
+            metrics = null;
+            live.forEach((inst) => inst.relayout());
+          })
+          .catch(() => {});
+      }
+    }
   }
   m.A = m['0'].a;
   m.H = m['0'].a + m['0'].d;

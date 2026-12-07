@@ -21,11 +21,11 @@
 }
 
 body.is-night {
-  --hud-fg: #7a1a1a;
-  --hud-hi: #c42020;
-  --hud-line: #1a0606;
-  --hud-btn: #0a0202;
-  --hud-sel: #2a0808;
+  --hud-fg: #7a0010;
+  --hud-hi: #b8001a;
+  --hud-line: #1a0003;
+  --hud-btn: #0a0001;
+  --hud-sel: #2a0006;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -163,6 +163,13 @@ body.hud-open #stage { opacity: .28; }
 .matrix .label.hidden { opacity: 0; }
 
 /* ------------------------------------------------------------------
+   Style: Message board (18x4 dot-matrix LCD)
+   ------------------------------------------------------------------ */
+
+.board canvas { position: absolute; pointer-events: none; }
+.board .glow { mix-blend-mode: screen; transition: opacity 2s linear; }
+
+/* ------------------------------------------------------------------
    Pager dots
    ------------------------------------------------------------------ */
 
@@ -272,3 +279,4 @@ body.hud-open #hud { opacity: 1; }
 }
 #hud input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: var(--hud-line); }
 #hud input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--hud-fg); }
+#hud small { font-size: 11px; opacity: .65; }
