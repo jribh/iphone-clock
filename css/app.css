@@ -170,31 +170,6 @@ body.hud-open #stage { opacity: .28; }
 .board .glow { mix-blend-mode: screen; transition: opacity 2s linear; }
 
 /* ------------------------------------------------------------------
-   Pager dots
-   ------------------------------------------------------------------ */
-
-#pager {
-  position: fixed;
-  left: 50%;
-  bottom: max(10px, env(safe-area-inset-bottom));
-  transform: translateX(-50%);
-  display: flex;
-  gap: 8px;
-  opacity: 0;
-  transition: opacity .6s ease;
-  pointer-events: none;
-}
-#pager.show { opacity: 1; transition-duration: .15s; }
-#pager i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--hud-line);
-  transition: background .3s;
-}
-#pager i.on { background: var(--hud-fg); }
-
-/* ------------------------------------------------------------------
    Settings HUD
    ------------------------------------------------------------------ */
 

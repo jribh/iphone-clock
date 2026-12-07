@@ -27,7 +27,6 @@ const qs = new URLSearchParams(location.search);
 
 const $ = (s) => document.querySelector(s);
 const shift = $('#shift');
-const pager = $('#pager');
 const hud = $('#hud');
 
 const settings = load();
@@ -161,19 +160,10 @@ function mount(i, dir = 0, axis = 'x') {
   } else if (prev) {
     prev.destroy();
   }
-  showPager();
 }
 
 function go(dir, axis) {
   mount((idx + dir + STYLES.length) % STYLES.length, dir, axis);
-}
-
-let pagerTimer;
-function showPager() {
-  pager.innerHTML = STYLES.map((_, i) => `<i class="${i === idx ? 'on' : ''}"></i>`).join('');
-  pager.classList.add('show');
-  clearTimeout(pagerTimer);
-  pagerTimer = setTimeout(() => pager.classList.remove('show'), 1600);
 }
 
 /* ---------------- tick ---------------- */
