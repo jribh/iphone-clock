@@ -3,7 +3,7 @@
 An always-on desk clock for an iPhone docked in landscape (built for an iPhone XS: 812×375 pt, OLED).
 Pure-black background so unlit pixels stay off, red night palette, burn-in protection, works offline.
 
-**Live:** https://jribh.github.io/iphone-clock/
+**Live:** https://jribh.com/iphone-clock/
 
 | Float | Dot Matrix |
 | --- | --- |
