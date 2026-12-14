@@ -7,7 +7,7 @@ Pure-black background so unlit pixels stay off, red night palette, burn-in prote
 
 | Float | Dot Matrix | Message Board | Ambient |
 | --- | --- | --- | --- |
-| Heavy rounded numerals in pink, lavender and purple; grey colon dots blend where they overlap a digit. Uses the system SF Pro Rounded on Apple devices. | 5×7 LED digits (HD44780 character set, slashed zero) with dim unlit cells, a fitted bloom on lit dots, and a small AM/PM label. | A 19-column character LCD in the same dot-matrix look, showing a message for you that changes every 2–3 hours. Your name, the time and live data glow bright; the rest glows dimmer. | The Message Board, aware of the room: sound lights the screen edges, it dims when you leave and greets you when you're back, and a dark room turns night mode on. Uses the camera, mic and motion sensors (all optional, see below). |
+| Heavy rounded numerals in pink, lavender and purple; grey colon dots blend where they overlap a digit. Uses the system SF Pro Rounded on Apple devices. | 5×7 LED digits (HD44780 character set, slashed zero) with dim unlit cells, a fitted bloom on lit dots, and a small AM/PM label. | A 22-column character LCD in the same dot-matrix look, showing a message for you that changes every 2–3 hours. Your name, the time and live data glow bright; the rest glows dimmer. | The Message Board, aware of the room: sound lights all four screen edges, the message reacts as soon as you wave, pick the phone up, leave or come back, and a dark room turns night mode on. Uses the camera, mic and motion sensors (all optional, see below). |
 
 ## Set up on the iPhone
 
@@ -23,7 +23,7 @@ Pure-black background so unlit pixels stay off, red night palette, burn-in prote
 - **Swipe** left/right (or up/down) to change style. Your choice is remembered.
 - **Tap** to open settings; tap outside the panel (or wait 15 s) to close.
   - **Night mode**: Auto / Off / On.
-  - **Night hours**: when the red palette fades in and out (default 20:00 → 06:00, 30-minute fades).
+  - **Night hours**: when the red palette fades in and out (default 8pm → 6am, 30-minute fades).
   - **Night brightness**: how bright the red palette is.
   - **Location** (weather, sunset): optional. Tap **Use location** once. The position is rounded to ~1 km and stored on the device only. It's used for local sunset (the colours warm and dim from sunset until night hours) and for the Message Board's weather.
   - **Senses** (Ambient only): Camera / Mic / Motion, each on or off. iOS asks for permission the first time.
@@ -32,14 +32,14 @@ Pure-black background so unlit pixels stay off, red night palette, burn-in prote
 
 ## Message Board
 
-Each message is one sentence with the current time in it, usually addressed to you by name. Most are simply about the time; weather, weekdays and special dates (New Year, Christmas, Halloween, Pi Day, a new month…) add flavour now and then. The tone is light and upbeat: no countdowns of the year.
+Each message is two or three short sentences with the current time in it (about 7 in 10 also use your name). Most are simply about the time; weather, weekdays and special dates (New Year, Christmas, Halloween, Pi Day, a new month…) add flavour now and then. The tone is dry and wholesome: gently sarcastic, never smug, no countdowns of the year.
 
-The day is built around a **1:00 bedtime and a 9:30 wake-up** (`SLEEP` / `WAKE` in `js/messages.js`): 22:00–01:00 are prime night-owl hours, not a nudge to bed; after 01:00 it gets gently sleepy; 06:00–09:30 is quiet, for a half-open eye. The time inside the message stays live; the message itself changes at 01:00, 03:30, 06:00, 08:00, 09:30, 12:00, 14:30, 17:00, 19:30 and 22:00.
+The day is built around a **1am bedtime and a 9:30am wake-up** (`SLEEP` / `WAKE` in `js/messages.js`): 10pm–1am are prime night-owl hours, not a nudge to bed; after 1am it gets gently sleepy; 6–9:30am is quiet, for a half-open eye. The time inside the message stays live; the message itself changes at 1am, 3:30am, 6am, 8am, 9:30am, noon, 2:30pm, 5pm, 7:30pm and 10pm.
 
 - **Variety:** the last 240 messages (about three weeks) are avoided, while the least-recent quarter of options stays in play so the order never becomes a fixed rotation. Special dates and notable weather (rain, fog, a perfect day, sunset soon) get a boost; everything else competes evenly.
 - **Weather:** from [Open-Meteo](https://open-meteo.com) (free, no account), refreshed every 30 minutes, only after you tap **Use location**. Only the rounded coordinates are sent. Always °C and km/h. Temperature lines are chosen by how warm it feels, tuned for a warm climate (under 11 °C cold, 11–18 chilly, 18–27 pleasant, 27–33 warm, 33+ hot), and only appear in waking hours.
-- **Layout:** left-aligned and filled across the width, up to 6 lines. The board shows only the rows a message needs, so it always sits in the vertical middle.
-- **Live facts:** now and then (about 4 in 10 messages, when there's room) a short second sentence is added: the weather, sunset, tomorrow's high, the weekend countdown on Fridays, daylight gained since the winter solstice, or at night how long until the 9:30 alarm.
+- **Layout:** left-aligned and filled across the width, up to 7 lines. Every message is checked to fit with the longest possible values filled in, so nothing ever overflows. The board shows only the rows a message needs, so it always sits in the vertical middle.
+- **Live facts:** now and then (about 3 in 10 messages, when there's room) a short second sentence is added: the weather, sunset, tomorrow's high, the weekend countdown on Fridays, daylight gained since the winter solstice, or at night how long until the 9:30am alarm.
 - Your name lives in `DEFAULTS.name` in `js/app.js`. Messages are in `js/messages.js` (`{token}` and `*words*` glow bright).
 
 ## Ambient
@@ -48,15 +48,15 @@ The fourth style is the Message Board plus whatever the phone can sense about th
 
 | Sense | What it does |
 | --- | --- |
-| **Camera** (front) | *Presence:* looks for movement. After ~8 minutes with no sign of you the board dims to 30%; when you're back after 12+ minutes it says welcome back and how long you were gone (and good morning, after a night away). After two hours at the desk it suggests a stretch. *Light:* a dark room fades the night palette in within a minute, whatever the hour, and says so; lights on again fades it out. iOS gives web apps no light sensor, so the camera stands in. |
-| **Mic** | Sound lights the screen edges: low sounds glow warm from the bottom, highs cool from the top, the middle of the spectrum from the sides. It learns the room's normal hum, so a fan or the AC stays dark. Silence is pure black. Sustained sound (music, a call) makes the room "lively", and the messages notice. |
-| **Motion** | Knock twice on the desk for a new message. Picking the phone up gets a reaction. Typing nearby counts as you being there. |
+| **Camera** (front) | *Presence:* an on-device face detector, plus movement. About a minute with nobody in view and the board dims to 30%; come back after 3+ minutes and it says welcome back and how long you were gone (good morning, after a night away). After 20 minutes it may mention how long you've been sitting, after two hours it suggests a stretch. It notices a second face (company) and someone leaning in to read. *Gestures:* wave hello, hold up a palm (high five), thumbs up or down, peace sign, rock sign, point up or make a fist, and the board answers within a second. *Light:* a dark room fades the night palette in over a few seconds, whatever the hour, and says so; lights on fades it out. iOS gives web apps no light sensor, so the camera stands in. |
+| **Mic** | Sound lights all four screen edges: each edge follows the overall level and leans into its own band (lows warm along the bottom, highs cool along the top, mids violet on the sides), and beats or claps flash the whole frame. It learns the room's normal hum, so a fan or the AC stays dark. Silence is pure black. Sustained sound (music, a call) makes the room "lively", a sudden bang gets a reaction, and a long silence gets noticed too. |
+| **Motion** | Pick the phone up and the message changes at once; put it back and it says thanks. Knock twice on the desk for a new message. Typing nearby counts as you being there. |
 
-**Nothing runs continuously.** The camera opens for ~2.5 s at a time: every 2 min while you're here, every 40 s after you leave (so the greeting is quick), every 90 s after half an hour away, and every 3 min in a dark room during sleeping hours. A change in the light is double-checked 20 s later. The mic listens for 5 s every 20 s while you're here (less when away or asleep) and stays open only while there's sound worth showing, closing 40 s after it goes quiet. A sound or a desk knock while you're away triggers an early camera check. iOS shows its green (camera) and orange (mic) dots while they're in use.
+**It all runs continuously while Ambient is on screen**, since the phone lives on a charger: light and movement 5 times a second, faces 4 times a second, hands 3 times a second (and as fast as the phone manages while a hand is in view, so a quick wave isn't missed), sound every frame. Events change the message immediately; with nothing going on, a fresh message comes every 20 minutes while you're there. Everything stops on the other styles and when the screen is off. iOS shows its green (camera) and orange (mic) dots while they're in use.
 
-**Privacy:** frames and audio never leave the phone. Each camera frame is shrunk to 48×36 brightness values, compared and discarded; audio is reduced to three loudness numbers.
+**Privacy:** frames and audio never leave the phone. Each camera frame is shrunk to 48×36 brightness values and passed through on-device face and hand models (MediaPipe, in `vendor/mediapipe/`, about 18 MB, downloaded the first time Ambient runs with the camera on), then discarded; audio is reduced to a few loudness numbers.
 
-**Notes:** the thresholds (how dark is "dark", how much movement is "you") are set from first principles and may need tuning on the real phone. Settings shows a live readout (`Lit room (34)`, `Listening 12`…) to help. If iOS stops asking and a sense says *blocked*, allow it again in Settings → Apps → Safari, under *Settings for Websites* (Camera, Microphone) and *Motion & Orientation Access*. Sitting very still for a long time can read as being away; any tap or desk movement counts as you being there.
+**Notes:** the thresholds (how dark is "dark", how wide a wave is) are set from first principles and may need tuning on the real phone. Settings shows a live readout (`Face seen`, `Hand in view`, `Lit room (34)`, `Sound 12`…) to help. If iOS stops asking and a sense says *blocked*, allow it again in Settings → Apps → Safari, under *Settings for Websites* (Camera, Microphone) and *Motion & Orientation Access*. Any tap counts as you being there.
 
 ## What it does for the OLED
 
@@ -74,13 +74,13 @@ The fourth style is the Message Board plus whatever the phone can sense about th
 | Param | Effect |
 | --- | --- |
 | `style` | `float`, `matrix`, `board` or `ambient` |
-| `time` | freeze the clock at `HH:MM` (also disables pixel shift) |
+| `time` | freeze the clock at `HH:MM`, 24-hour, e.g. `13:51` for 1:51pm (also disables pixel shift) |
 | `night` | force the night factor, `0`–`1` |
-| `h24` | `1` for 24-hour |
+| `h24` | `1` for 24-hour display |
 | `inset` | fake safe-area insets `top,right,bottom,left` (iPhone XS landscape is `0,44,21,44`) |
 | `hud` | `1` opens settings and keeps them open |
 | `glow` | Ambient: hold the edge glow at `low,mid,high` (each `0`–`1`) |
-| `event` | Ambient: fake a sensor event: `back`, `lightsOff`, `lightsOn`, `lifted`, `longSit`, `knock` |
+| `event` | Ambient: fake a sensor event: `back`, `left`, `lightsOff`, `lightsOn`, `lifted`, `putDown`, `longSit`, `bang`, `company`, `leanIn`, `lively`, `knock`, or a gesture: `wave`, `palm`, `thumbsUp`, `thumbsDown`, `peace`, `rock`, `pointUp`, `fist` |
 | `away` | Ambient: `1` shows the dimmed, nobody-here board |
 
 ## Adding a style
@@ -97,10 +97,11 @@ js/app.js           clock tick, night logic, gestures, settings, wake lock, pixe
 js/sun.js           sunrise/sunset
 js/weather.js       Open-Meteo forecast, cached on the device
 js/messages.js      Message Board templates, context, line layout
-js/sensors.js       Ambient: camera / mic / motion, with adaptive polling
+js/sensors.js       Ambient: camera (light, faces, gestures) / mic / motion
 js/font5x7.js       5×7 LCD font shared by Dot Matrix and Message Board
 js/styles/*.js      clock faces
 sw.js               offline support (network-first)
 tools/make_icons.py regenerates icons/ (needs Pillow)
+vendor/mediapipe/   on-device face + gesture models (Apache 2.0, see NOTICE.md)
 fonts/              Nunito Black subset, used only where SF Pro Rounded isn't available (SIL OFL, see fonts/OFL.txt)
 ```

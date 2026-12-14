@@ -1,4 +1,4 @@
-// Style 3 — "Message Board": a 19-column character LCD in the same dot-matrix look as
+// Style 3 — "Message Board": a 22-column character LCD in the same dot-matrix look as
 // style 2, showing a personal, context-aware one-liner (see messages.js) that
 // changes every 2–3 hours. Names, times and data glow bright; the rest glows less.
 // makeBoard() is shared with style 4 (Ambient), which feeds it what its sensors notice.
@@ -12,8 +12,8 @@ import { context, choose, applies, fits, compose, layout, byId } from '../messag
 import { getWeather, onWeather } from '../weather.js';
 import { sunTimes } from '../sun.js';
 
-const COLS = 19;
-const ROWS = 6;     // at most; the board shows as many rows as the message needs
+const COLS = 22;
+const ROWS = 7;     // at most; the board shows as many rows as the message needs
 const ROW_GAP = 1.5; // gap between lines of text, in dot pitches
 const DOT = 0.81;    // dot size / pitch, as style 2
 const STORE = 'aod-clock/board';
@@ -39,7 +39,7 @@ function saveState(key, s) {
 /**
  * opts.fill   share of the layout box the board may use
  * opts.store  localStorage key for the slot's pick and the history
- * opts.senses (date) → { flags, tokens, event: { type, key } } | null, extra context
+ * opts.senses (date) → { flags, tokens, event: { type, key }, round } | null, extra context
  */
 export function makeBoard({ fill: share = 0.97, store = STORE, senses = null } = {}) {
   const STORE_KEY = store;
@@ -68,8 +68,9 @@ export function makeBoard({ fill: share = 0.97, store = STORE, senses = null } =
     const weather = getWeather(time.geo);
     const sun = time.geo ? sunTimes(d, time.geo.lat, time.geo.lon) : null;
     const c = context(d, { name: time.name, hour24: time.hour24, weather, sun, geo: time.geo, senses: senses?.(d) });
-    // A sensor event (someone came back, the lights went off…) starts a new pick.
-    const key = c.event ? `${c.slot.key}|${c.event.key}` : c.slot.key;
+    // A sensor event (someone came back, the lights went off…) starts a new pick at once;
+    // a new round (Ambient: every so often, or a knock) does too.
+    const key = c.event ? `e|${c.event.key}` : c.round != null ? `${c.slot.key}~${c.round}` : c.slot.key;
 
     let st = loadState(STORE_KEY);
     let t = st.slot === key ? byId(st.id) : null;
@@ -111,7 +112,7 @@ export function makeBoard({ fill: share = 0.97, store = STORE, senses = null } =
         // Old text fades out, then the new message types in, in reading order.
         cell.out = now;
         cell.outDur = 320;
-        cell.in = now + 380 + order * 26;
+        cell.in = now + 380 + order * 15;
         cell.inDur = 170;
       } else {
         cell.out = cell.in = now;

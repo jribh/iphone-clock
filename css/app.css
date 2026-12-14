@@ -180,9 +180,9 @@ body.hud-open #stage { opacity: .28; }
   height: 100%;
   pointer-events: none;
   mix-blend-mode: screen;
-  transition: opacity 3s ease;
+  transition: opacity 1.2s ease;
 }
-.ambient .board { transition: opacity 3s ease; }
+.ambient .board { transition: opacity 1.2s ease; }
 
 /* ------------------------------------------------------------------
    Settings HUD

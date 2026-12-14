@@ -1,42 +1,54 @@
 // Senses for the Ambient board: what a web page on an iPhone is allowed to know about
 // the room it sits in.
 //
-//   camera  → light level (lights off / on) and presence (is anyone at the desk?)
-//   mic     → how much sound there is, split into low / mid / high bands (edge glow)
-//   motion  → knocks on the desk, someone typing nearby, the phone being picked up
+//   camera  → faces (is someone at the desk? a guest? leaning in?), hand gestures
+//             (a wave, a thumbs up…), movement, room light
+//   mic     → how much sound there is, in low / mid / high bands (edge glow), bangs,
+//             music, long silences
+//   motion  → knocks on the desk, the phone being picked up and put back
 //
-// iOS gives web apps no ambient-light sensor, proximity sensor or battery info, so the
-// front camera stands in for the light sensor.
-//
-// Nothing runs continuously. The camera opens for ~2.5 s at a time and the mic for ~5 s,
-// on a schedule that adapts to what is going on: checks are more frequent while you're
-// away (to greet you quickly) and when something just changed (to confirm it), and
-// cheap signals (a sound, a knock) can trigger an early camera check. The mic stays open
-// only while there is sound worth visualising. Frames and audio never leave the phone:
-// each frame is reduced to 48×36 brightness values and thrown away.
+// iOS gives web apps no ambient-light or proximity sensor, so the front camera stands
+// in for both. The phone lives on a charger, so while the Ambient face is showing
+// everything runs continuously and reacts within a second. Nothing leaves the phone:
+// each frame is shrunk to 48×36 brightness values (plus on-device face and hand models),
+// audio is reduced to a few loudness numbers, and both are thrown away immediately.
 
 import { SLEEP, WAKE } from './messages.js';
 
 const now = () => Date.now();
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const DEG = Math.PI / 180;
 
 // Camera
-const FW = 48, FH = 36;            // analysed frame size
-const SETTLE = 1100;               // let auto-exposure settle before measuring
-const FRAMES = 9, FRAME_GAP = 220; // a ~2 s burst
+const FW = 48, FH = 36;          // analysed frame size
+const FRAME_MS = 200;            // light + movement, 5×/s
+const FACE_MS = 250;             // face detection, 4×/s
+const HAND_IDLE = 300;           // hand detection when no hand is in view…
+const HAND_BUSY = 80;            // …and as fast as it goes while one is (waves are quick)
+const SETTLE = 1200;             // ignore frames while auto-exposure settles
 const DARK_IN = 0.075, DARK_OUT = 0.15; // mean luma (0–1), with hysteresis
-const AWAY_AFTER = 8 * 60e3;       // no sign of anyone for this long → away
-const BACK_AFTER = 12 * 60e3;      // away at least this long → "welcome back"
+const LIGHT_HOLD = 1500;         // a change in the light must hold this long
+const AWAY_FACE = 60e3;           // nobody seen this long → away (with face detection)
+const AWAY_MOTION = 120e3;       // … with movement only
+const BACK_AFTER = 3 * 60e3;     // away at least this long → "welcome back"
 const LONG_SIT = 2 * 3600e3;
 // Mic
-const SAMPLE = 5000;               // a listening sample
-const ACTIVE = 0.16;               // band level that counts as "something's going on"
-const LIVE_HOLD = 40e3;            // stay open this long after the last sound
-const LIVELY_AFTER = 60e3;         // sound for this long → the room is "lively"
+const ACTIVE = 0.15;             // band level that counts as sound
+const LIVELY_AFTER = 20e3;       // sound this long → the room is lively
+const QUIET_AFTER = 15 * 60e3;   // silence this long (with you here) → quiet room
 // Motion
-const KNOCK = 0.45;                // m/s², a knock reaching the phone through the desk
-const FIDGET = 0.12;               // m/s², typing / leaning on the desk
+const KNOCK = 0.45;              // m/s², a knock reaching the phone through the desk
+const FIDGET = 0.12;             // m/s², typing / leaning on the desk
+const LIFT_ANGLE = 18 * DEG;     // tilted this far from rest → picked up
+const LIFT_JOLT = 2.5;           // m/s², or jolted this hard
+
+// Gestures
+const GESTURE_GAP = 5000;        // between any two gesture reactions
+const SAME_GESTURE_GAP = 15e3;   // before the same gesture counts again
+const HELD = { Thumb_Up: ['thumbsUp', 450], Thumb_Down: ['thumbsDown', 450], Victory: ['peace', 450], ILoveYou: ['rock', 450], Pointing_Up: ['pointUp', 600], Closed_Fist: ['fist', 900] };
+
+const VENDOR = new URL('../vendor/mediapipe/', import.meta.url).href;
+const WASM = { wasmLoaderPath: `${VENDOR}vision_wasm_internal.js`, wasmBinaryPath: `${VENDOR}vision_wasm_internal.wasm` };
 
 class Senses extends EventTarget {
   constructor() {
@@ -44,32 +56,40 @@ class Senses extends EventTarget {
     this.want = { cam: false, mic: false, motion: false }; // the user's switches
     this.blocked = { cam: false, mic: false, motion: false };
     this.running = false;
-    this.timers = {};
-    this.lastCam = 0;
+    this.gen = 0;
+    this.last = {};      // when each event last fired (rate limits)
     // light
-    this.light = null;   // mean luma of the last check
-    this.dark = null;    // room dark? (null until known)
+    this.light = null;
+    this.dark = null;
     this.darkAt = 0;
-    this.confirm = null; // 'dark' | 'light' while a change awaits a second look
+    this.pending = null;
     // presence
     this.present = true;
     this.lastSeen = now();
     this.leftAt = 0;
     this.sessionStart = now();
-    this.lastLongSit = 0;
+    this.faces = 0;
+    this.lastFace = 0;
+    this.moves = [];
+    this.faceState = 'off'; // off | loading | ready | failed
+    this.handState = 'off';
+    this.hands = 0;
+    this.handAt = 0;
+    this.track = [];     // recent palm positions, for waves
+    this.hold = null;    // the gesture being held, and since when
+    this.lastGesture = 0;
     // sound
-    this.sound = { low: 0, mid: 0, high: 0, level: 0 };
+    this.sound = { low: 0, mid: 0, high: 0, level: 0, hit: 0 };
     this.listening = false;
-    this.liveSince = 0;
+    this.floor = null;
     this.livelyUntil = 0;
-    this.floor = null;   // per-band noise floor in dB
+    this.quietSince = now();
+    this.recent = [];    // short history of levels, for bangs
     // motion
     this.peaks = [];
     this.fidgets = [];
-    this.grav = null;
-    this.still = 0;
-    this.liftFrom = 0;
-    this.lastLift = 0;
+    this.rest = null;
+    this.lifted = false;
   }
 
   /* ---------- lifecycle ---------- */
@@ -84,32 +104,25 @@ class Senses extends EventTarget {
     this.present = true; // you just opened this face, so you're here
     this.lastSeen = now();
     this.sessionStart = now();
+    this.quietSince = now();
     if (this.want.motion) this.motionOn();
-    this.plan('cam', 1500);
-    this.plan('mic', 2500);
-    this.tick = setInterval(() => this.housekeeping(), 30e3);
+    this.acquire();
+    this.tick = setInterval(() => this.housekeeping(), 5000);
   }
 
   stop() {
     this.running = false;
-    Object.values(this.timers).forEach(clearTimeout);
-    this.timers = {};
     clearInterval(this.tick);
-    this.micClose();
+    this.release();
     this.motionOff();
   }
 
   pause() { // page hidden: iOS stops capture anyway
-    if (!this.running) return;
-    Object.values(this.timers).forEach(clearTimeout);
-    this.timers = {};
-    this.micClose();
+    if (this.running) this.release();
   }
 
   resume() {
-    if (!this.running) return;
-    this.plan('cam', 800);
-    this.plan('mic', 1500);
+    if (this.running) this.acquire();
   }
 
   /** Turn a sense on or off. Call from a tap: iOS asks for permission then. */
@@ -117,29 +130,21 @@ class Senses extends EventTarget {
     this.want[kind] = on;
     this.blocked[kind] = false;
     this.emit('change');
-    if (!on) {
-      if (kind === 'mic') this.micClose();
-      if (kind === 'motion') this.motionOff();
-      if (kind === 'cam') { this.dark = null; this.confirm = null; }
-      this.emit('change');
-      return;
-    }
     if (kind === 'motion') {
+      if (!on) return this.motionOff();
       try {
         if (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) {
-          const r = await DeviceMotionEvent.requestPermission();
-          if (r !== 'granted') throw new Error('denied');
+          if ((await DeviceMotionEvent.requestPermission()) !== 'granted') throw new Error('denied');
         }
         if (this.running) this.motionOn();
       } catch {
         this.refuse('motion');
       }
-    } else if (kind === 'mic') {
-      this.audioUnlock();
-      if (this.running) this.micSample();
-    } else if (kind === 'cam') {
-      if (this.running) this.camCheck();
+      return;
     }
+    if (kind === 'cam' && !on) { this.dark = null; this.faces = this.hands = 0; }
+    if (kind === 'mic') this.audioUnlock();
+    if (this.running) this.acquire();
   }
 
   /** Any tap: someone's here, and a gesture lets iOS start audio / motion. */
@@ -147,7 +152,7 @@ class Senses extends EventTarget {
     if (!this.running) return; // other faces: leave the sensors alone
     this.seen();
     this.audioUnlock();
-    if (this.want.motion && !this.motionLive && this.running && typeof DeviceMotionEvent !== 'undefined') {
+    if (this.want.motion && !this.motionLive && typeof DeviceMotionEvent !== 'undefined') {
       if (DeviceMotionEvent.requestPermission) DeviceMotionEvent.requestPermission().then((r) => r === 'granted' && this.motionOn()).catch(() => {});
       else this.motionOn();
     }
@@ -163,100 +168,110 @@ class Senses extends EventTarget {
     this.dispatchEvent(new CustomEvent(type, { detail }));
   }
 
-  plan(kind, ms) {
-    clearTimeout(this.timers[kind]);
-    if (!this.running) return;
-    this.timers[kind] = setTimeout(() => (kind === 'cam' ? this.camCheck() : this.micSample()), ms);
+  /** Fire a sensor event, at most once per `gap` ms for its type. */
+  fire(type, detail = {}, gap = 0) {
+    const t = now();
+    if (gap && t - (this.last[type] || 0) < gap) return;
+    this.last[type] = t;
+    this.emit('event', { type, ...detail });
   }
 
   housekeeping() {
     const t = now();
-    if (this.want.cam && this.present && t - this.lastSeen > AWAY_AFTER + 2 * 60e3) this.gone();
-    if (this.present && t - this.sessionStart >= LONG_SIT && t - this.lastLongSit >= LONG_SIT) {
-      this.lastLongSit = t;
-      this.emit('event', { type: 'longSit', minutes: (t - this.sessionStart) / 60e3 });
+    if (this.present && t - this.sessionStart >= LONG_SIT) {
+      this.fire('longSit', { minutes: (t - this.sessionStart) / 60e3 }, LONG_SIT);
     }
+    if (this.want.cam && this.stream) this.checkAway(t);
   }
 
-  /* ---------- presence ---------- */
-
-  seen() {
-    const t = now();
-    if (!this.present) {
-      const away = t - this.leftAt;
-      this.present = true;
-      this.sessionStart = t;
-      this.lastLongSit = 0;
-      if (away >= BACK_AFTER) {
-        const h = new Date(this.leftAt).getHours();
-        const overnight = away >= 4 * 3600e3 && (h >= 21 || h < 6);
-        this.emit('event', { type: 'back', minutes: away / 60e3, overnight });
-      }
-      this.emit('change');
-    }
-    this.lastSeen = t;
-  }
-
-  gone() {
-    if (!this.present) return;
-    this.present = false;
-    this.leftAt = this.lastSeen;
-    this.emit('change');
-  }
-
-  /** Something cheap noticed activity: take a look soon, if we think nobody's here. */
-  poke() {
-    if (!this.want.cam || this.present || this.camBusy) return;
-    if (now() - this.lastCam > 15e3) this.plan('cam', 0);
-  }
-
-  /* ---------- camera ---------- */
-
-  async camCheck() {
-    if (!this.running || !this.want.cam || this.camBusy || document.visibilityState !== 'visible') {
-      if (this.running && this.want.cam) this.plan('cam', 30e3);
-      return;
-    }
-    this.camBusy = true;
-    this.lastCam = now();
-    let stream = null;
-    let result = null;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 15 } },
-        audio: false,
-      });
-      result = await this.measure(stream);
-    } catch (e) {
-      if (e?.name === 'NotAllowedError' || e?.name === 'SecurityError' || !navigator.mediaDevices) this.refuse('cam');
-    } finally {
-      stream?.getTracks().forEach((tr) => tr.stop());
-      if (this.video) this.video.srcObject = null;
-      this.camBusy = false;
-    }
-    if (result) this.digest(result);
-    this.plan('cam', this.camDelay());
-  }
-
-  /** Sleeping hours (1:00–9:30) in a dark room: check in rarely. */
+  /** Sleeping hours (1–9:30am) in a dark room. */
   get asleep() {
     const d = new Date();
     const h = d.getHours() + d.getMinutes() / 60;
     return h >= SLEEP && h < WAKE && this.dark === true;
   }
 
-  camDelay() {
-    const t = now();
-    if (this.confirm) return 20e3;                     // double-check a change in the light
-    if (!this.present) {
-      if (this.asleep) return 180e3;
-      return t - this.leftAt < 30 * 60e3 ? 40e3 : 90e3; // watch for your return
+  /* ---------- capture ---------- */
+
+  /** (Re)open the camera and mic as one stream, with whatever is switched on. */
+  async acquire() {
+    const gen = ++this.gen;
+    this.release(true);
+    if (!this.running || document.visibilityState !== 'visible') return;
+    const cam = this.want.cam;
+    const mic = this.want.mic;
+    if (!cam && !mic) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      if (cam) this.refuse('cam');
+      if (mic) this.refuse('mic');
+      return;
     }
-    if (t - this.lastSeen > 4 * 60e3) return 60e3;    // quiet lately: might be leaving
-    return 120e3;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(this.constraints(cam, mic));
+    } catch (e) {
+      if (gen !== this.gen) return;
+      if (e?.name === 'NotAllowedError' || e?.name === 'SecurityError') {
+        // Find out which one was refused, then carry on with the other.
+        for (const [kind, c] of [['cam', this.constraints(true, false)], ['mic', this.constraints(false, true)]]) {
+          if (!this.want[kind]) continue;
+          try {
+            (await navigator.mediaDevices.getUserMedia(c)).getTracks().forEach((tr) => tr.stop());
+          } catch (err) {
+            if (err?.name === 'NotAllowedError' || err?.name === 'SecurityError') this.refuse(kind);
+          }
+        }
+        if (gen === this.gen && (this.want.cam || this.want.mic)) setTimeout(() => gen === this.gen && this.acquire(), 500);
+      } else {
+        this.retry = setTimeout(() => gen === this.gen && this.acquire(), 5000); // busy / no device: try again
+      }
+      return;
+    }
+    if (gen !== this.gen || !this.running) {
+      stream.getTracks().forEach((tr) => tr.stop());
+      return;
+    }
+    this.stream = stream;
+    // Calls, Siri and the like can end a track: pick things up again shortly after.
+    stream.getTracks().forEach((tr) => tr.addEventListener('ended', () => {
+      if (gen === this.gen) this.retry = setTimeout(() => gen === this.gen && this.acquire(), 1500);
+    }));
+    if (cam && stream.getVideoTracks().length) this.camStart(stream);
+    if (mic && stream.getAudioTracks().length) this.micStart(stream);
+    this.emit('change');
   }
 
-  async measure(stream) {
+  constraints(cam, mic) {
+    return {
+      video: cam ? { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 30 } } : false,
+      audio: mic ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
+    };
+  }
+
+  release(silent) {
+    clearTimeout(this.retry);
+    clearInterval(this.camTimer);
+    clearInterval(this.faceTimer);
+    clearTimeout(this.handTimer);
+    this.camTimer = this.faceTimer = this.handTimer = 0;
+    cancelAnimationFrame(this.raf);
+    try { this.src?.disconnect(); } catch {}
+    this.src = this.an = null;
+    this.stream?.getTracks().forEach((tr) => tr.stop());
+    this.stream = null;
+    if (this.video) this.video.srcObject = null;
+    this.sound = { low: 0, mid: 0, high: 0, level: 0, hit: 0 };
+    if (this.listening) {
+      this.listening = false;
+      this.ac?.suspend?.().catch(() => {});
+      this.emit('listen', false);
+    }
+    if (!silent) this.gen++;
+  }
+
+  /* ---------- camera ---------- */
+
+  async camStart(stream) {
     if (!this.video) {
       const v = document.createElement('video');
       v.muted = true;
@@ -270,35 +285,61 @@ class Senses extends EventTarget {
       const c = document.createElement('canvas');
       c.width = FW * 2;
       c.height = FH * 2;
-      this.cv = c;
       this.cx = c.getContext('2d', { willReadFrequently: true });
     }
-    const v = this.video;
-    v.srcObject = stream;
-    await v.play();
-    await wait(SETTLE);
-    const frames = [];
-    for (let i = 0; i < FRAMES && this.running; i++) {
-      if (i) await wait(FRAME_GAP);
-      frames.push(this.grab());
+    this.video.srcObject = new MediaStream(stream.getVideoTracks());
+    try { await this.video.play(); } catch {}
+    this.openedAt = now();
+    this.prev = null;
+    this.camTimer = setInterval(() => this.frame(), FRAME_MS);
+    this.faceTimer = setInterval(() => this.face(), FACE_MS);
+    const gen = this.gen;
+    this.handTimer = setTimeout(() => this.handLoop(gen), HAND_IDLE);
+    // One model at a time: faces first (presence matters most), then hands.
+    await this.loadFaces();
+    this.loadHands();
+  }
+
+  async loadFaces() {
+    if (this.faceState !== 'off') return;
+    this.faceState = 'loading';
+    try {
+      const { FaceDetector } = await import(`${VENDOR}vision_bundle.mjs`);
+      this.detector = await FaceDetector.createFromOptions(
+        WASM,
+        {
+          baseOptions: { modelAssetPath: `${VENDOR}blaze_face_short_range.tflite`, delegate: 'CPU' },
+          runningMode: 'VIDEO',
+          minDetectionConfidence: 0.55,
+        },
+      );
+      this.faceState = 'ready';
+    } catch (e) {
+      this.faceState = 'failed'; // movement alone still works
+      console.warn('Face detection unavailable:', e);
     }
-    if (frames.length < 3) return null;
-    // Mean brightness: the camera's auto-exposure flattens most of the range, but a
-    // dark room still reads clearly darker (it runs out of exposure).
-    const luma = frames.reduce((a, f) => a + f.mean, 0) / frames.length;
-    // Motion: pixels that change between frames, after removing global brightness
-    // shifts (exposure tweaks, the screen's own glow on your face).
-    let moving = 0;
-    for (let i = 1; i < frames.length; i++) {
-      const a = frames[i - 1];
-      const b = frames[i];
-      const off = b.mean - a.mean;
-      const thr = 0.05 + 0.04 * (1 - Math.min(1, luma * 4)); // darker = noisier sensor
-      let n = 0;
-      for (let p = 0; p < a.px.length; p++) if (Math.abs(b.px[p] - a.px[p] - off) > thr) n++;
-      if (n / a.px.length > 0.006) moving++;
+    this.emit('change');
+  }
+
+  async loadHands() {
+    if (this.handState !== 'off') return;
+    this.handState = 'loading';
+    try {
+      const { GestureRecognizer } = await import(`${VENDOR}vision_bundle.mjs`);
+      this.recognizer = await GestureRecognizer.createFromOptions(WASM, {
+        baseOptions: { modelAssetPath: `${VENDOR}gesture_recognizer.task`, delegate: 'CPU' },
+        runningMode: 'VIDEO',
+        numHands: 2,
+        minHandDetectionConfidence: 0.5,
+        minHandPresenceConfidence: 0.5,
+        minTrackingConfidence: 0.5,
+      });
+      this.handState = 'ready';
+    } catch (e) {
+      this.handState = 'failed';
+      console.warn('Gesture recognition unavailable:', e);
     }
-    return { luma, motion: moving >= 2 };
+    this.emit('change');
   }
 
   grab() {
@@ -311,8 +352,8 @@ class Senses extends EventTarget {
     for (let y = 0; y < FH; y++) {
       for (let x = 0; x < FW; x++) {
         let s = 0;
-        for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-          const i = ((y * 2 + dy) * FW * 2 + x * 2 + dx) * 4;
+        for (let k = 0; k < 4; k++) {
+          const i = ((y * 2 + (k >> 1)) * FW * 2 + x * 2 + (k & 1)) * 4;
           s += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
         }
         const l = s / (4 * 255);
@@ -323,38 +364,224 @@ class Senses extends EventTarget {
     return { px, mean: sum / px.length };
   }
 
-  digest({ luma, motion }) {
-    this.light = luma;
-    if (motion) this.seen();
-    else if (this.present && now() - this.lastSeen > AWAY_AFTER) this.gone();
+  frame() {
+    if (!this.video || this.video.readyState < 2 || !this.video.videoWidth) return;
+    const t = now();
+    const f = this.grab();
+    if (t - this.openedAt < SETTLE) { this.prev = f; return; }
 
-    const want = luma < DARK_IN ? true : luma > DARK_OUT ? false : this.dark;
-    if (want === this.dark || want == null) {
-      this.confirm = null;
-    } else if (this.dark == null) {
-      this.setDark(want, false); // first reading: no fanfare
-    } else if (this.confirm === (want ? 'dark' : 'light')) {
-      this.setDark(want, true);
-    } else {
-      this.confirm = want ? 'dark' : 'light';
+    // Light: auto-exposure flattens most of the range, but a dark room still reads
+    // clearly darker (the camera runs out of exposure).
+    this.light = this.light == null ? f.mean : this.light + (f.mean - this.light) * 0.35;
+    this.judgeLight(t);
+
+    // Movement: pixels that change between frames, after removing global brightness
+    // shifts (exposure tweaks, the screen's own glow).
+    if (this.prev) {
+      const off = f.mean - this.prev.mean;
+      const thr = 0.05 + 0.04 * (1 - Math.min(1, this.light * 4)); // darker = noisier
+      let n = 0;
+      for (let p = 0; p < f.px.length; p++) if (Math.abs(f.px[p] - this.prev.px[p] - off) > thr) n++;
+      // With face detection running, only clear movement counts (someone walking in),
+      // so flickering light can't fake a person.
+      const need = this.faceState === 'ready' ? 0.025 : 0.008;
+      if (n / f.px.length > need) {
+        this.moves.push(t);
+        this.moves = this.moves.filter((x) => t - x < 2000);
+        if (this.moves.length >= 2) this.seen();
+      }
     }
-    this.emit('change');
+    this.prev = f;
+    this.checkAway(t);
+  }
+
+  face() {
+    if (!this.detector || !this.video || this.video.readyState < 2 || !this.video.videoWidth) return;
+    const t = now();
+    if (t - this.openedAt < SETTLE) return;
+    let dets;
+    try {
+      dets = this.detector.detectForVideo(this.video, performance.now()).detections;
+    } catch {
+      return;
+    }
+    const w = this.video.videoWidth;
+    const faces = dets.filter((d) => (d.categories?.[0]?.score ?? 1) >= 0.55);
+    const prevFaces = this.faces;
+    this.faces = faces.length;
+    if (!faces.length) {
+      this.closeSince = 0;
+      if (prevFaces) this.emit('change');
+      return;
+    }
+    this.lastFace = t;
+    this.seen();
+    // Two faces twice in a row: you've got company.
+    if (faces.length >= 2 && prevFaces >= 2) this.fire('company', {}, 30 * 60e3);
+    // A face filling half the frame for a moment: leaning in to read.
+    const big = Math.max(...faces.map((d) => d.boundingBox.width / w));
+    if (big > 0.5) {
+      this.closeSince ||= t;
+      if (t - this.closeSince > 1500) this.fire('leanIn', {}, 20 * 60e3);
+    } else {
+      this.closeSince = 0;
+    }
+    if (prevFaces !== this.faces) this.emit('change');
+  }
+
+  /* ---------- hands ---------- */
+
+  handLoop(gen) {
+    if (gen !== this.gen || !this.stream) return;
+    try { this.hand(); } catch (e) { console.warn(e); }
+    const busy = now() - this.handAt < 2500;
+    this.handTimer = setTimeout(() => this.handLoop(gen), busy ? HAND_BUSY : HAND_IDLE);
+  }
+
+  hand() {
+    const v = this.video;
+    if (!this.recognizer || !v || v.readyState < 2 || !v.videoWidth) return;
+    const t = now();
+    if (t - this.openedAt < SETTLE) return;
+    let r;
+    try {
+      r = this.recognizer.recognizeForVideo(v, performance.now());
+    } catch {
+      return;
+    }
+    const n = r.landmarks?.length || 0;
+    const had = this.hands;
+    this.hands = n;
+    if (had !== n) this.emit('change');
+    if (!n) {
+      this.track = [];
+      this.hold = null;
+      return;
+    }
+    this.handAt = t;
+    this.seen();
+    // Follow the hand the model is surest about.
+    let best = 0;
+    let bs = -1;
+    r.gestures.forEach((g, i) => {
+      const s = g[0]?.score ?? 0;
+      if (s > bs) { bs = s; best = i; }
+    });
+    const g = r.gestures[best]?.[0];
+    const name = g && g.score >= 0.55 ? g.categoryName : 'None';
+    const lm = r.landmarks[best];
+    const x = (lm[9].x + lm[12].x) / 2; // knuckles to fingertip: what swings in a wave
+    const size = Math.hypot(lm[0].x - lm[9].x, lm[0].y - lm[9].y); // wrist → knuckles
+    this.track.push({ t, x, name });
+    while (this.track.length && t - this.track[0].t > 1800) this.track.shift();
+
+    if (this.waving(size)) {
+      this.gesture('wave');
+      this.track = [];
+      this.hold = null;
+      return;
+    }
+    if (!this.hold || this.hold.name !== name) this.hold = { name, since: t, x };
+    const held = t - this.hold.since;
+    const [type, need] = HELD[name] || [];
+    if (type && held >= need) this.gesture(type);
+    // An open palm held up and still: a high five.
+    if (name === 'Open_Palm' && held >= 1200 && Math.abs(x - this.hold.x) < size * 0.5) this.gesture('palm');
+  }
+
+  /** An open hand swinging side to side: at least three swings in the last 1.8 s. */
+  waving(size) {
+    const pts = this.track.filter((p) => p.name === 'Open_Palm' || p.name === 'None');
+    if (pts.length < 5 || pts.filter((p) => p.name === 'Open_Palm').length < pts.length / 2) return false;
+    const thr = Math.max(0.035, size * 0.45);
+    let ext = pts[0].x;
+    let dir = 0;
+    let swings = 0;
+    for (const p of pts.slice(1)) {
+      const d = p.x - ext;
+      if (!dir) {
+        if (Math.abs(d) > thr) { dir = Math.sign(d); ext = p.x; swings = 1; }
+      } else if (d * dir > 0) {
+        ext = p.x; // still going the same way
+      } else if (-d * dir > thr) {
+        dir = -dir;
+        ext = p.x;
+        swings++;
+      }
+    }
+    return swings >= 3;
+  }
+
+  gesture(type) {
+    const t = now();
+    if (t - this.lastGesture < GESTURE_GAP || t - (this.last[type] || 0) < SAME_GESTURE_GAP) return;
+    this.lastGesture = t;
+    this.fire(type);
+  }
+
+  judgeLight(t) {
+    const want = this.light < DARK_IN ? true : this.light > DARK_OUT ? false : this.dark;
+    if (want == null || want === this.dark) {
+      this.pending = null;
+      return;
+    }
+    if (this.dark == null) return this.setDark(want, false); // first reading: no fanfare
+    if (!this.pending || this.pending.dark !== want) this.pending = { dark: want, since: t };
+    else if (t - this.pending.since >= LIGHT_HOLD) this.setDark(want, true);
   }
 
   setDark(dark, announce) {
     this.wasDark = this.dark === true;
     this.dark = dark;
     this.darkAt = now();
-    this.confirm = null;
-    if (announce) this.emit('event', { type: dark ? 'lightsOff' : 'lightsOn' });
+    this.pending = null;
+    if (announce) this.fire(dark ? 'lightsOff' : 'lightsOn', {}, 60e3);
+    this.emit('change');
   }
 
-  /** 0 → 1 as the room goes dark, eased over 45 s (drives the night palette). */
+  /** 0 → 1 as the room goes dark, eased over 6 s (drives the night palette). */
   darkFactor() {
     if (!this.want.cam || this.dark == null) return 0;
-    const k = clamp01((now() - this.darkAt) / 45e3);
+    const k = clamp01((now() - this.darkAt) / 6e3);
     if (this.dark) return k;
     return this.wasDark ? 1 - k : 0;
+  }
+
+  /* ---------- presence ---------- */
+
+  seen() {
+    const t = now();
+    if (!this.present) {
+      const away = t - this.leftAt;
+      this.present = true;
+      this.sessionStart = t;
+      this.last.longSit = 0;
+      if (away >= BACK_AFTER) {
+        const h = new Date(this.leftAt).getHours();
+        const overnight = away >= 4 * 3600e3 && (h >= 21 || h < 6);
+        this.fire('back', { minutes: away / 60e3, overnight });
+      } else {
+        this.fire('return');
+      }
+      this.emit('change');
+    }
+    this.lastSeen = t;
+  }
+
+  checkAway(t) {
+    if (!this.present || !this.want.cam) return;
+    const after = this.faceState === 'ready' ? AWAY_FACE : AWAY_MOTION;
+    if (t - this.lastSeen > after) {
+      this.present = false;
+      this.leftAt = this.lastSeen;
+      this.fire('left');
+      this.emit('change');
+    }
+  }
+
+  /** Minutes at the desk this session (only meaningful while present). */
+  get satMinutes() {
+    return (now() - this.sessionStart) / 60e3;
   }
 
   /* ---------- microphone ---------- */
@@ -367,46 +594,28 @@ class Senses extends EventTarget {
     } catch {}
   }
 
-  micDelay() {
-    if (!this.present) return this.asleep ? 300e3 : 120e3;
-    if (this.asleep) return 180e3;
-    return 20e3;
-  }
-
-  async micSample() {
-    if (!this.running || !this.want.mic || this.listening || document.visibilityState !== 'visible') {
-      if (this.running && this.want.mic && !this.listening) this.plan('mic', 30e3);
-      return;
-    }
+  async micStart(stream) {
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-        video: false,
-      });
       this.ac ||= new (window.AudioContext || window.webkitAudioContext)();
       if (this.ac.state !== 'running') await this.ac.resume().catch(() => {});
-      this.src = this.ac.createMediaStreamSource(this.stream);
+      this.src = this.ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
       this.an = this.ac.createAnalyser();
       this.an.fftSize = 2048;
-      this.an.smoothingTimeConstant = 0.55;
+      this.an.smoothingTimeConstant = 0.5;
       this.src.connect(this.an);
       this.bins = new Float32Array(this.an.frequencyBinCount);
-    } catch (e) {
-      this.micClose();
-      if (e?.name === 'NotAllowedError' || e?.name === 'SecurityError' || !navigator.mediaDevices) this.refuse('mic');
-      else this.plan('mic', 60e3);
+    } catch {
       return;
     }
     this.listening = true;
-    this.liveSince = 0;
-    this.sampleEnd = now() + SAMPLE;
     this.warmUntil = now() + 500; // the first frames after opening the mic are unreliable
+    this.settled = null;
     this.activeAt = 0;
-    this.activeFor = 0;
+    this.liveSince = 0;
     this.lastFrame = performance.now();
     this.emit('listen', true);
     const loop = () => {
-      if (!this.listening) return;
+      if (!this.listening || !this.an) return;
       this.analyse();
       this.raf = requestAnimationFrame(loop);
     };
@@ -418,6 +627,7 @@ class Senses extends EventTarget {
     const pf = performance.now();
     const dt = Math.min(0.1, (pf - this.lastFrame) / 1000);
     this.lastFrame = pf;
+    if (this.ac.state !== 'running') return;
     this.an.getFloatFrequencyData(this.bins);
     const hz = this.ac.sampleRate / this.an.fftSize;
     const band = (lo, hi) => {
@@ -427,10 +637,9 @@ class Senses extends EventTarget {
     };
     const db = [band(40, 250), band(250, 2000), band(2000, 9000)];
     // Digital silence = the mic hasn't delivered audio yet. Never learn the floor from it.
-    if (Math.max(...db) < -100) return this.afterSample(t);
+    if (Math.max(...db) < -100) return;
     if (t < this.warmUntil) {
-      // Warm-up: the analyser's smoothing is still ramping up. Note where it settles.
-      this.settled = db;
+      this.settled = db; // the analyser's smoothing is still ramping up
       return;
     }
     if (this.settled) {
@@ -444,50 +653,38 @@ class Senses extends EventTarget {
       const f = this.floor[i];
       const tau = v < f ? 0.2 : 60; // seconds
       this.floor[i] = f + (v - f) * (1 - Math.exp(-dt / tau));
-      return clamp01((v - this.floor[i] - 6) / 36); // ~6 dB over the room's hum → 0, ~42 dB → 1
+      return clamp01((v - this.floor[i] - 4) / 30); // ~4 dB over the room's hum → 0, ~34 dB → 1
     });
     const level = Math.max(...lv);
-    const was = this.sound.level;
-    this.sound = { low: lv[0], mid: lv[1], high: lv[2], level };
+    // Onsets (claps, beats, a door): a sudden jump over the last fraction of a second.
+    const before = this.recent.length ? Math.min(...this.recent.slice(-6).map((r) => r.level)) : level;
+    const hit = clamp01((level - before - 0.2) / 0.5);
+    this.sound = { low: lv[0], mid: lv[1], high: lv[2], level, hit };
+    this.recent.push({ t, level });
+    while (this.recent.length && t - this.recent[0].t > 3000) this.recent.shift();
 
     if (level > ACTIVE) {
       this.activeAt = t;
-      this.activeFor += dt;
-      if (!this.liveSince) this.liveSince = t;
-    } else if (this.liveSince && t - this.activeAt > 8e3) {
+      this.liveSince ||= t;
+      this.quietSince = t;
+    } else if (this.liveSince && t - this.activeAt > 4000) {
       this.liveSince = 0;
     }
-    if (this.liveSince && t - this.liveSince > LIVELY_AFTER) this.livelyUntil = t + 15 * 60e3;
-    if (was < 0.3 && level >= 0.3) this.poke(); // a sound while nobody's seen: look
-    this.afterSample(t);
-  }
-
-  /** At the end of a listening sample, close the mic unless there's sound worth showing. */
-  afterSample(t) {
-    if (t >= this.sampleEnd) {
-      const keep = this.activeFor > 0.5 && t - this.activeAt < LIVE_HOLD;
-      if (!keep) {
-        this.micClose();
-        this.plan('mic', this.micDelay());
-      }
+    if (this.liveSince && t - this.liveSince > LIVELY_AFTER) {
+      if (t > this.livelyUntil) this.fire('lively', {}, 20 * 60e3);
+      this.livelyUntil = t + 15 * 60e3;
     }
-  }
-
-  micClose() {
-    cancelAnimationFrame(this.raf);
-    try { this.src?.disconnect(); } catch {}
-    this.stream?.getTracks().forEach((tr) => tr.stop());
-    this.stream = this.src = this.an = null;
-    this.sound = { low: 0, mid: 0, high: 0, level: 0 };
-    if (this.listening) {
-      this.listening = false;
-      this.ac?.suspend?.().catch(() => {});
-      this.emit('listen', false);
-    }
+    // A bang out of a quiet room.
+    const calm = this.recent.length > 20 && this.recent.slice(0, -6).every((r) => r.level < 0.2);
+    if (calm && level > 0.8 && hit > 0.6) this.fire('bang', {}, 3 * 60e3);
   }
 
   get lively() {
     return now() < this.livelyUntil;
+  }
+
+  get quietRoom() {
+    return this.listening && this.present && now() - this.quietSince > QUIET_AFTER;
   }
 
   /* ---------- motion ---------- */
@@ -497,13 +694,15 @@ class Senses extends EventTarget {
     this.onMotion ||= (e) => this.motion(e);
     addEventListener('devicemotion', this.onMotion);
     this.motionLive = true;
+    this.emit('change');
   }
 
   motionOff() {
     if (!this.motionLive) return;
     removeEventListener('devicemotion', this.onMotion);
     this.motionLive = false;
-    this.grav = null;
+    this.rest = null;
+    this.lifted = false;
   }
 
   motion(e) {
@@ -511,25 +710,9 @@ class Senses extends EventTarget {
     const g = e.accelerationIncludingGravity;
     const a = e.acceleration;
     if (!g || g.x == null) return;
-
-    // Being picked up: gravity swings away from where it has rested.
     const gv = [g.x, g.y, g.z];
     const n = Math.hypot(...gv) || 1;
     const u = gv.map((v) => v / n);
-    if (!this.grav) { this.grav = u; this.restFrom = t; }
-    const cos = u[0] * this.grav[0] + u[1] * this.grav[1] + u[2] * this.grav[2];
-    const tilted = cos < Math.cos((25 * Math.PI) / 180);
-    if (tilted) {
-      this.liftFrom ||= t;
-      if (t - this.liftFrom > 600 && t - this.restFrom > 10e3 && t - this.lastLift > 60e3) {
-        this.lastLift = t;
-        this.seen();
-        this.emit('event', { type: 'lifted' });
-      }
-    } else {
-      this.liftFrom = 0;
-    }
-    // Rest orientation: re-learned once the phone has been still for a while.
     let mag;
     if (a && a.x != null) mag = Math.hypot(a.x, a.y, a.z);
     else {
@@ -537,21 +720,46 @@ class Senses extends EventTarget {
       this.hp = this.hp.map((v, i) => v + (gv[i] - v) * 0.1);
       mag = Math.hypot(gv[0] - this.hp[0], gv[1] - this.hp[1], gv[2] - this.hp[2]);
     }
-    if (mag < 0.08) {
-      this.still ||= t;
-      if (t - this.still > 5e3 && tilted) { this.grav = u; this.restFrom = t; }
+    if (!this.rest) { this.rest = u; this.restSince = t; }
+    const angle = Math.acos(Math.max(-1, Math.min(1, u[0] * this.rest[0] + u[1] * this.rest[1] + u[2] * this.rest[2])));
+
+    if (!this.lifted) {
+      // Picked up: tilted away from where it rests, or jolted, for a fifth of a second.
+      if (angle > LIFT_ANGLE || mag > LIFT_JOLT) {
+        this.liftFrom ||= t;
+        if (t - this.liftFrom > 200 && t - this.restSince > 3000) {
+          this.lifted = true;
+          this.stillFrom = 0;
+          this.seen();
+          this.fire('lifted');
+        }
+      } else {
+        this.liftFrom = 0;
+        // Resting: let the rest position follow slow drift.
+        if (mag < 0.08) this.rest = this.rest.map((v, i) => v + (u[i] - v) * 0.01);
+      }
     } else {
-      this.still = 0;
+      // Put down: perfectly still for a moment (a hand is never this still).
+      if (mag < 0.06) {
+        this.stillFrom ||= t;
+        if (t - this.stillFrom > 1200) {
+          this.lifted = false;
+          this.rest = u;
+          this.restSince = t;
+          this.liftFrom = 0;
+          this.fire('putDown');
+        }
+      } else {
+        this.stillFrom = 0;
+      }
+      return; // no knocks or fidgets while it's in your hand
     }
 
     // Typing / leaning on the desk: a soft sign someone's here.
     if (mag > FIDGET) {
       this.fidgets.push(t);
       this.fidgets = this.fidgets.filter((x) => t - x < 15e3);
-      if (this.fidgets.length >= 6) {
-        if (this.present) this.lastSeen = t;
-        else this.poke();
-      }
+      if (this.fidgets.length >= 6 && this.present) this.lastSeen = t;
     }
 
     // Knocks: two sharp peaks 0.14–0.7 s apart, alone.
@@ -566,11 +774,11 @@ class Senses extends EventTarget {
         if (gap > 140 && gap < 700 && before > 1200) {
           clearTimeout(this.knockT);
           this.knockT = setTimeout(() => {
-            if (this.peaks[this.peaks.length - 1] === p[k - 1]) {
+            if (this.peaks[this.peaks.length - 1] === p[k - 1] && !this.lifted) {
               this.seen();
-              this.emit('event', { type: 'knock' });
+              this.fire('knock');
             }
-          }, 700);
+          }, 600);
         }
       }
     }
@@ -581,11 +789,14 @@ class Senses extends EventTarget {
   describe() {
     const out = [];
     if (this.want.cam) {
-      out.push(this.present ? 'You\'re here' : 'Away');
+      const who = this.faces > 1 ? `${this.faces} faces` : this.faces ? 'Face seen' : this.present ? 'You\'re here' : 'Away';
+      out.push(this.faceState === 'loading' ? `${who} (loading face detection)` : who);
+      if (this.handState === 'loading') out.push('Loading gestures');
+      else if (this.handState === 'ready') out.push(this.hands ? 'Hand in view' : 'Watching for gestures');
       if (this.light != null) out.push(`${this.dark ? 'Dark' : 'Lit'} room (${Math.round(this.light * 100)})`);
     }
-    if (this.want.mic) out.push(this.listening ? `Listening ${Math.round(this.sound.level * 100)}` : 'Mic resting');
-    if (this.want.motion) out.push(this.motionLive ? 'Feeling the desk' : 'Motion: tap to start');
+    if (this.want.mic) out.push(this.listening ? `Sound ${Math.round(this.sound.level * 100)}` : 'Mic starting');
+    if (this.want.motion) out.push(this.motionLive ? (this.lifted ? 'In your hand' : 'Feeling the desk') : 'Motion: tap to start');
     const blocked = Object.keys(this.blocked).filter((k) => this.blocked[k]);
     if (blocked.length) out.push(`${blocked.map((k) => ({ cam: 'Camera', mic: 'Mic', motion: 'Motion' })[k]).join(', ')} blocked in iOS Settings`);
     return out;
