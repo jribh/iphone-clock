@@ -7,7 +7,7 @@ Pure-black background so unlit pixels stay off, red night palette, burn-in prote
 
 | Float | Dot Matrix | Message Board | Ambient |
 | --- | --- | --- | --- |
-| Heavy rounded numerals in pink, lavender and purple; grey colon dots blend where they overlap a digit. Uses the system SF Pro Rounded on Apple devices. | 5×7 LED digits (HD44780 character set, slashed zero) with dim unlit cells, a fitted bloom on lit dots, and a small AM/PM label. | A 22-column character LCD in the same dot-matrix look, showing a message for you that changes every 2–3 hours. Your name, the time and live data glow bright; the rest glows dimmer. | The Message Board, aware of the room: sound lights all four screen edges, the message reacts as soon as you wave, pick the phone up, leave or come back, and a dark room turns night mode on. Uses the camera, mic and motion sensors (all optional, see below). |
+| Heavy rounded numerals in pink, lavender and purple; grey colon dots blend where they overlap a digit. Uses the system SF Pro Rounded on Apple devices. | 5×7 LED digits (HD44780 character set, slashed zero) with dim unlit cells, a fitted bloom on lit dots, and a small AM/PM label. | A 22-column character LCD in the same dot-matrix look, showing a message for you that changes every 2–3 hours. Your name, the time and live data glow bright; the rest glows dimmer. | The Message Board, aware of the room: sound lights all four screen edges, and the message reacts when you wave, pick the phone up, leave, come back or switch the lights off. Uses the camera, mic and motion sensors (all optional, see below). |
 
 ## Set up on the iPhone
 
@@ -32,7 +32,7 @@ Pure-black background so unlit pixels stay off, red night palette, burn-in prote
 
 ## Message Board
 
-Each message is two or three short sentences with the current time in it (about 7 in 10 also use your name). Most are simply about the time; weather, weekdays and special dates (New Year, Christmas, Halloween, Pi Day, a new month…) add flavour now and then. The tone is dry and wholesome: gently sarcastic, never smug, no countdowns of the year.
+Each message is one to three short sentences with the current time in it (about 7 in 10 also use your name). Most are simply about the time; weather, weekdays and special dates (New Year, Christmas, Halloween, Pi Day, a new month…) add flavour now and then. The tone is dry and wholesome: gently sarcastic, never smug, no countdowns of the year.
 
 The day is built around a **1am bedtime and a 9:30am wake-up** (`SLEEP` / `WAKE` in `js/messages.js`): 10pm–1am are prime night-owl hours, not a nudge to bed; after 1am it gets gently sleepy; 6–9:30am is quiet, for a half-open eye. The time inside the message stays live; the message itself changes at 1am, 3:30am, 6am, 8am, 9:30am, noon, 2:30pm, 5pm, 7:30pm and 10pm.
 
@@ -48,11 +48,11 @@ The fourth style is the Message Board plus whatever the phone can sense about th
 
 | Sense | What it does |
 | --- | --- |
-| **Camera** (front) | *Presence:* an on-device face detector, plus movement. About a minute with nobody in view and the board dims to 30%; come back after 3+ minutes and it says welcome back and how long you were gone (good morning, after a night away). After 20 minutes it may mention how long you've been sitting, after two hours it suggests a stretch. It notices a second face (company) and someone leaning in to read. *Gestures:* wave hello, hold up a palm (high five), thumbs up or down, peace sign, rock sign, point up or make a fist, and the board answers within a second. *Light:* a dark room fades the night palette in over a few seconds, whatever the hour, and says so; lights on fades it out. iOS gives web apps no light sensor, so the camera stands in. |
-| **Mic** | Sound lights all four screen edges: each edge follows the overall level and leans into its own band (lows warm along the bottom, highs cool along the top, mids violet on the sides), and beats or claps flash the whole frame. It learns the room's normal hum, so a fan or the AC stays dark. Silence is pure black. Sustained sound (music, a call) makes the room "lively", a sudden bang gets a reaction, and a long silence gets noticed too. |
+| **Camera** (front) | *Presence:* an on-device face detector, plus movement. Come back after 3+ minutes away and it says welcome back and how long you were gone (good morning, after a night away). After 20 minutes it may mention how long you've been sitting, after two hours it suggests a stretch. It notices a second face (company) and someone leaning in to read. *Gestures:* wave hello, hold up a palm (high five), thumbs up or down, peace sign, rock sign, point up or make a fist, and the board answers. *Light:* the board notices the lights going off or on and says so (it never changes the screen's brightness; night mode follows the night hours). iOS gives web apps no light sensor, so the camera stands in. |
+| **Mic** | Sound gives all four screen edges a soft glow: each edge follows the overall level and leans into its own band (lows warm along the bottom, highs cool along the top, mids violet on the sides). Quiet sounds stay faint. It learns the room's normal hum, so a fan or the AC stays dark. Silence is pure black. Sustained sound (music, a call) makes the room "lively", a sudden bang gets a reaction, and a long silence gets noticed too. |
 | **Motion** | Pick the phone up and the message changes at once; put it back and it says thanks. Knock twice on the desk for a new message. Typing nearby counts as you being there. |
 
-**It all runs continuously while Ambient is on screen**, since the phone lives on a charger: light and movement 5 times a second, faces 4 times a second, hands 3 times a second (and as fast as the phone manages while a hand is in view, so a quick wave isn't missed), sound every frame. Events change the message immediately; with nothing going on, a fresh message comes every 20 minutes while you're there. Everything stops on the other styles and when the screen is off. iOS shows its green (camera) and orange (mic) dots while they're in use.
+**Sensors are read sparingly, so the phone stays cool.** While Ambient is on screen the camera runs at 10 fps and is checked for light and movement once a second, for faces every 2 seconds, and for hands once a second (about 6 times a second for a few seconds once a hand shows up, so a wave isn't missed). Hands aren't looked for when nobody's there or the room is dark. Sound is read 15 times a second and the glow is drawn at 20 fps, only while there's sound. Events change the message immediately; with nothing going on, a fresh message comes every 20 minutes while you're there. Everything stops on the other styles and when the screen is off. iOS shows its green (camera) and orange (mic) dots while they're in use.
 
 **Privacy:** frames and audio never leave the phone. Each camera frame is shrunk to 48×36 brightness values and passed through on-device face and hand models (MediaPipe, in `vendor/mediapipe/`, about 18 MB, downloaded the first time Ambient runs with the camera on), then discarded; audio is reduced to a few loudness numbers.
 
@@ -81,7 +81,6 @@ The fourth style is the Message Board plus whatever the phone can sense about th
 | `hud` | `1` opens settings and keeps them open |
 | `glow` | Ambient: hold the edge glow at `low,mid,high` (each `0`–`1`) |
 | `event` | Ambient: fake a sensor event: `back`, `left`, `lightsOff`, `lightsOn`, `lifted`, `putDown`, `longSit`, `bang`, `company`, `leanIn`, `lively`, `knock`, or a gesture: `wave`, `palm`, `thumbsUp`, `thumbsDown`, `peace`, `rock`, `pointUp`, `fist` |
-| `away` | Ambient: `1` shows the dimmed, nobody-here board |
 
 ## Adding a style
 

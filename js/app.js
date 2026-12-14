@@ -103,8 +103,6 @@ function nightFactor(d) {
     const lead = (start - ss + 1440) % 1440; // sunset must come before bedtime the same evening
     if (lead > 0 && lead < 720) f = Math.max(f, EVENING * windowFactor(m, ss, end, RAMP_EVENING));
   }
-  // Ambient board: a dark room turns the night palette on, whatever the hour.
-  if (STYLES[idx]?.id === 'ambient') f = Math.max(f, senses.darkFactor());
   return f;
 }
 
@@ -189,9 +187,7 @@ function tick() {
     cur.update(timeOf(d));
     pixelShift(d);
   }
-  // Every 10 s, or every second while a dark room fades the night palette in or out.
-  const fading = senses.darkFactor() % 1 !== 0;
-  if (d.getSeconds() % 10 === 0 || fading) applyTheme(d);
+  if (d.getSeconds() % 10 === 0) applyTheme(d);
   if (sizeDrifted()) layoutNow();
   clearTimeout(timer);
   timer = setTimeout(tick, 1000 - (Date.now() % 1000) + 20);

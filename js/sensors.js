@@ -8,8 +8,9 @@
 //   motion  → knocks on the desk, the phone being picked up and put back
 //
 // iOS gives web apps no ambient-light or proximity sensor, so the front camera stands
-// in for both. The phone lives on a charger, so while the Ambient face is showing
-// everything runs continuously and reacts within a second. Nothing leaves the phone:
+// in for both. While the Ambient face is showing the sensors stay open, but are read
+// sparingly (a phone running vision models flat out gets hot): about once a second,
+// faster only for a few seconds while a hand is in view. Nothing leaves the phone:
 // each frame is shrunk to 48×36 brightness values (plus on-device face and hand models),
 // audio is reduced to a few loudness numbers, and both are thrown away immediately.
 
@@ -21,14 +22,16 @@ const DEG = Math.PI / 180;
 
 // Camera
 const FW = 48, FH = 36;          // analysed frame size
-const FRAME_MS = 200;            // light + movement, 5×/s
-const FACE_MS = 250;             // face detection, 4×/s
-const HAND_IDLE = 300;           // hand detection when no hand is in view…
-const HAND_BUSY = 80;            // …and as fast as it goes while one is (waves are quick)
-const SETTLE = 1200;             // ignore frames while auto-exposure settles
+const FRAME_MS = 1000;           // light + movement, once a second
+const FACE_MS = 2000;            // face detection, every 2 s
+const HAND_IDLE = 1000;          // hand detection when no hand is in view…
+const HAND_BUSY = 150;           // …and quicker for a few seconds while one is (waves are quick)
+const HAND_BUSY_FOR = 4000;
+const AUDIO_MS = 66;             // sound, ~15×/s: plenty for a soft glow
+const SETTLE = 1500;             // ignore frames while auto-exposure settles
 const DARK_IN = 0.075, DARK_OUT = 0.15; // mean luma (0–1), with hysteresis
 const LIGHT_HOLD = 1500;         // a change in the light must hold this long
-const AWAY_FACE = 60e3;           // nobody seen this long → away (with face detection)
+const AWAY_FACE = 90e3;           // nobody seen this long → away (with face detection)
 const AWAY_MOTION = 120e3;       // … with movement only
 const BACK_AFTER = 3 * 60e3;     // away at least this long → "welcome back"
 const LONG_SIT = 2 * 3600e3;
@@ -243,7 +246,7 @@ class Senses extends EventTarget {
 
   constraints(cam, mic) {
     return {
-      video: cam ? { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 30 } } : false,
+      video: cam ? { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 10, max: 15 } } : false,
       audio: mic ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
     };
   }
@@ -254,7 +257,7 @@ class Senses extends EventTarget {
     clearInterval(this.faceTimer);
     clearTimeout(this.handTimer);
     this.camTimer = this.faceTimer = this.handTimer = 0;
-    cancelAnimationFrame(this.raf);
+    clearInterval(this.audioTimer);
     try { this.src?.disconnect(); } catch {}
     this.src = this.an = null;
     this.stream?.getTracks().forEach((tr) => tr.stop());
@@ -387,7 +390,7 @@ class Senses extends EventTarget {
       const need = this.faceState === 'ready' ? 0.025 : 0.008;
       if (n / f.px.length > need) {
         this.moves.push(t);
-        this.moves = this.moves.filter((x) => t - x < 2000);
+        this.moves = this.moves.filter((x) => t - x < 5000); // two hits in a few seconds
         if (this.moves.length >= 2) this.seen();
       }
     }
@@ -434,7 +437,7 @@ class Senses extends EventTarget {
   handLoop(gen) {
     if (gen !== this.gen || !this.stream) return;
     try { this.hand(); } catch (e) { console.warn(e); }
-    const busy = now() - this.handAt < 2500;
+    const busy = now() - this.handAt < HAND_BUSY_FOR;
     this.handTimer = setTimeout(() => this.handLoop(gen), busy ? HAND_BUSY : HAND_IDLE);
   }
 
@@ -443,6 +446,8 @@ class Senses extends EventTarget {
     if (!this.recognizer || !v || v.readyState < 2 || !v.videoWidth) return;
     const t = now();
     if (t - this.openedAt < SETTLE) return;
+    // Nobody here, or too dark to see a hand: don't spend the battery (and the heat) looking.
+    if (!this.present || this.dark) return;
     let r;
     try {
       r = this.recognizer.recognizeForVideo(v, performance.now());
@@ -539,14 +544,6 @@ class Senses extends EventTarget {
     this.emit('change');
   }
 
-  /** 0 → 1 as the room goes dark, eased over 6 s (drives the night palette). */
-  darkFactor() {
-    if (!this.want.cam || this.dark == null) return 0;
-    const k = clamp01((now() - this.darkAt) / 6e3);
-    if (this.dark) return k;
-    return this.wasDark ? 1 - k : 0;
-  }
-
   /* ---------- presence ---------- */
 
   seen() {
@@ -600,8 +597,8 @@ class Senses extends EventTarget {
       if (this.ac.state !== 'running') await this.ac.resume().catch(() => {});
       this.src = this.ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
       this.an = this.ac.createAnalyser();
-      this.an.fftSize = 2048;
-      this.an.smoothingTimeConstant = 0.5;
+      this.an.fftSize = 1024;
+      this.an.smoothingTimeConstant = 0.6;
       this.src.connect(this.an);
       this.bins = new Float32Array(this.an.frequencyBinCount);
     } catch {
@@ -614,12 +611,10 @@ class Senses extends EventTarget {
     this.liveSince = 0;
     this.lastFrame = performance.now();
     this.emit('listen', true);
-    const loop = () => {
-      if (!this.listening || !this.an) return;
-      this.analyse();
-      this.raf = requestAnimationFrame(loop);
-    };
-    this.raf = requestAnimationFrame(loop);
+    clearInterval(this.audioTimer);
+    this.audioTimer = setInterval(() => {
+      if (this.listening && this.an) this.analyse();
+    }, AUDIO_MS);
   }
 
   analyse() {

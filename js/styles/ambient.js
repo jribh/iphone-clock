@@ -6,13 +6,13 @@
 //    Silence is pure black.
 //  · The message answers the room straight away: pick the phone up, wave, give it a
 //    thumbs up, walk off, come back, switch the lights off, knock twice on the desk.
-//    Walk away and the board dims. Lights off turns the night palette on (app.js).
+//    The screen's brightness is never changed by the sensors.
 //  · With nothing happening, a fresh message every 20 minutes while you're there.
 //
 // Debug: ?glow=low,mid,high (0–1) holds the edge glow still; ?event=<type> fakes a
 // sensor event (back, left, lightsOff, lightsOn, lifted, putDown, longSit, bang,
 // company, leanIn, lively, knock, wave, palm, thumbsUp, thumbsDown, peace, rock,
-// pointUp, fist); ?away=1 shows the dimmed board.
+// pointUp, fist).
 
 import { makeBoard } from './board.js';
 import { senses } from '../sensors.js';
@@ -34,10 +34,11 @@ const LIFE = {
 const ANSWERED = new Set(TEMPLATES.filter((t) => t.e).map((t) => t.e)); // events with lines of their own
 const ROUND = 20 * MIN;  // a fresh message this often while nothing else happens
 const SIT_AFTER = 20;    // minutes at the desk before the board mentions it
-const AWAY_DIM = 0.3;
 
-const RES = 0.5;         // the edge glow is drawn at half resolution: it's all soft gradients
-const MAX_A = 0.95;      // brightest the glow gets (alpha)
+const RES = 0.25;        // the edge glow is drawn at quarter resolution: it's all soft gradients
+const MAX_A = 0.5;       // brightest the glow gets (alpha): a hint, not a light show
+const GLOW_MS = 50;      // ~20 fps while there's sound; idle checks are slower
+const IDLE_MS = 250;
 
 const PALETTE = {
   day: { low: [255, 128, 84], mid: [196, 150, 255], high: [110, 160, 255] },
@@ -128,11 +129,7 @@ export default {
       board.refresh();
     }
 
-    function onChange() {
-      const away = qs.get('away') === '1' || (senses.want.cam && !senses.present);
-      board.el.style.opacity = away ? String(AWAY_DIM) : '';
-      edge.style.opacity = away ? String(AWAY_DIM) : '';
-    }
+    function onChange() {}
 
     // Catches events running out, new rounds and the room changing (all cheap: the
     // board only re-picks when the situation actually changed).
@@ -145,7 +142,8 @@ export default {
     let col = PALETTE.day;
     let pulseV = 0;
     let pulseAt = 0;
-    let raf = 0;
+    let raf = 0;       // a pending timer (the glow runs at a modest frame rate)
+    let drawn = false; // anything on the edge canvas right now
     const still = qs.get('glow')?.split(',').map(Number);
 
     function pulse(v) {
@@ -155,10 +153,11 @@ export default {
     }
 
     function kick() {
-      if (!raf) raf = requestAnimationFrame(frame);
+      if (!raf) raf = setTimeout(() => frame(performance.now()), 0);
     }
 
     function frame(t) {
+      clearTimeout(raf);
       raf = 0;
       let s = null;
       if (still) s = { low: still[0], mid: still[1], high: still[2], level: Math.max(...still), hit: 0 };
@@ -167,14 +166,16 @@ export default {
       for (const k of ['low', 'mid', 'high', 'level']) {
         const target = s ? s[k] || 0 : 0;
         // Fast attack, gentle release: it swells with a sound and lingers just after it.
-        lv[k] += (target - lv[k]) * (still ? 1 : target > lv[k] ? 0.45 : 0.08);
+        lv[k] += (target - lv[k]) * (still ? 1 : target > lv[k] ? 0.3 : 0.1);
         if (lv[k] > 0.003) live = true;
       }
-      flash = Math.max(flash * 0.88, s?.hit || 0);
+      flash = Math.max(flash * 0.8, (s?.hit || 0) * 0.5);
       const p = pulseV * Math.exp(-(t - pulseAt) / 1100);
       if (flash > 0.003 || p > 0.003) live = true;
-      draw(t, p);
-      if (!still && (live || senses.listening)) raf = requestAnimationFrame(frame);
+      // Nothing to show and nothing shown: skip the drawing entirely.
+      if (live || drawn) draw(t, p);
+      drawn = live;
+      if (!still && (live || senses.listening)) raf = setTimeout(() => frame(performance.now()), live ? GLOW_MS : IDLE_MS);
     }
 
     // A soft elliptical pool of light, centred on a point of the edge.
@@ -199,11 +200,11 @@ export default {
       ctx.clearRect(0, 0, W, H);
       if (!W || !H) return;
       ctx.globalCompositeOperation = 'lighter';
-      const reach = Math.min(W, H) * 0.36;
+      const reach = Math.min(W, H) * 0.26;
       EDGES.forEach(({ side, band, spots }, n) => {
-        const v = Math.min(1, 0.45 * lv.level + 0.55 * lv[band] + 0.55 * flash + 0.6 * p);
+        const v = Math.min(1, 0.4 * lv.level + 0.6 * lv[band] + 0.4 * flash + 0.5 * p);
         if (v < 0.004) return;
-        const a = MAX_A * v ** 0.85;
+        const a = MAX_A * v ** 1.3; // quiet sounds stay faint
         const rgb = triplet(col[band]);
         const across = side === 'top' || side === 'bottom';
         const len = across ? W : H;
@@ -223,7 +224,7 @@ export default {
         ctx.fillRect(0, 0, W, H);
         // …and pools of light that drift slowly along it.
         spots.forEach((f, i) => {
-          const drift = Math.sin(t / 2600 + n * 1.7 + i * 2.3) * 0.05;
+          const drift = Math.sin(t / 4000 + n * 1.7 + i * 2.3) * 0.04;
           const along = (f + drift) * len;
           const r = len * (across ? 0.22 : 0.34);
           const [cx, cy] = { bottom: [along, H], top: [along, 0], left: [0, along], right: [W, along] }[side];
@@ -269,7 +270,7 @@ export default {
         senses.removeEventListener('change', onChange);
         senses.removeEventListener('listen', kick);
         senses.stop();
-        cancelAnimationFrame(raf);
+        clearTimeout(raf);
         board.destroy();
         el.remove();
       },
