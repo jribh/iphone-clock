@@ -1,9 +1,7 @@
 // Style 4 — "Ambient": the Message Board, aware of the room around it (see sensors.js).
 //
-//  · Sound lights all four screen edges: every edge follows the overall level, and each
-//    leans into its own band (low sounds warm along the bottom, high sounds cool along
-//    the top, the middle of the spectrum on the sides). Beats and claps flash the frame.
-//    Silence is pure black.
+//  · Sound gives the top edge a soft glow that follows the overall level, tinted by
+//    pitch (warm lows, violet mids, blue highs). Silence is pure black.
 //  · The message answers the room straight away: pick the phone up, wave, give it a
 //    thumbs up, walk off, come back, switch the lights off, knock twice on the desk.
 //    The screen's brightness is never changed by the sensors.
@@ -37,19 +35,17 @@ const SIT_AFTER = 20;    // minutes at the desk before the board mentions it
 
 const RES = 0.25;        // the edge glow is drawn at quarter resolution: it's all soft gradients
 const MAX_A = 0.5;       // brightest the glow gets (alpha): a hint, not a light show
-const GLOW_MS = 50;      // ~20 fps while there's sound; idle checks are slower
-const IDLE_MS = 250;
+const GLOW_MS = 80;      // ~12 fps while there's sound; idle checks are slower
+const IDLE_MS = 400;
 
 const PALETTE = {
   day: { low: [255, 128, 84], mid: [196, 150, 255], high: [110, 160, 255] },
   night: [255, 0, 16], // red sub-pixels only, like the rest of the night palette
 };
-// Each edge: which band it leans into, and where its glow pools along the edge.
-const EDGES = [
-  { side: 'bottom', band: 'low', spots: [0.18, 0.5, 0.82] },
-  { side: 'top', band: 'high', spots: [0.2, 0.5, 0.8] },
-  { side: 'left', band: 'mid', spots: [0.3, 0.7] },
-  { side: 'right', band: 'mid', spots: [0.3, 0.7] },
+// Where the glow pools along the top edge: lows on the left, highs on the right.
+const SPOTS = [
+  { at: 0.12, band: 'low' }, { at: 0.34, band: 'low' }, { at: 0.5, band: 'mid' },
+  { at: 0.66, band: 'high' }, { at: 0.88, band: 'high' },
 ];
 
 export default {
@@ -133,7 +129,7 @@ export default {
 
     // Catches events running out, new rounds and the room changing (all cheap: the
     // board only re-picks when the situation actually changed).
-    const poll = setInterval(() => board.refresh(), 2000);
+    const poll = setInterval(() => board.refresh(), 5000);
 
     /* ---------- edge glow ---------- */
 
@@ -200,36 +196,26 @@ export default {
       ctx.clearRect(0, 0, W, H);
       if (!W || !H) return;
       ctx.globalCompositeOperation = 'lighter';
-      const reach = Math.min(W, H) * 0.26;
-      EDGES.forEach(({ side, band, spots }, n) => {
-        const v = Math.min(1, 0.4 * lv.level + 0.6 * lv[band] + 0.4 * flash + 0.5 * p);
-        if (v < 0.004) return;
-        const a = MAX_A * v ** 1.3; // quiet sounds stay faint
-        const rgb = triplet(col[band]);
-        const across = side === 'top' || side === 'bottom';
-        const len = across ? W : H;
-        const depth = reach * (0.3 + 0.7 * v);
-        // A thin sheen along the whole edge, so the frame reads as one piece…
-        const [x0, y0, x1, y1] = {
-          bottom: [0, H, 0, H - depth * 0.6],
-          top: [0, 0, 0, depth * 0.6],
-          left: [0, 0, depth * 0.6, 0],
-          right: [W, 0, W - depth * 0.6, 0],
-        }[side];
-        const g = ctx.createLinearGradient(x0, y0, x1, y1);
-        g.addColorStop(0, `rgba(${rgb},${a * 0.55})`);
-        g.addColorStop(0.4, `rgba(${rgb},${a * 0.16})`);
-        g.addColorStop(1, `rgba(${rgb},0)`);
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, W, H);
-        // …and pools of light that drift slowly along it.
-        spots.forEach((f, i) => {
-          const drift = Math.sin(t / 4000 + n * 1.7 + i * 2.3) * 0.04;
-          const along = (f + drift) * len;
-          const r = len * (across ? 0.22 : 0.34);
-          const [cx, cy] = { bottom: [along, H], top: [along, 0], left: [0, along], right: [W, along] }[side];
-          blob(cx, cy, across ? r : depth, across ? depth : r, rgb, a);
-        });
+      const v = Math.min(1, lv.level + 0.4 * flash + 0.5 * p);
+      if (v < 0.004) return;
+      const a = MAX_A * v ** 1.3; // quiet sounds stay faint
+      const depth = H * 0.3 * (0.35 + 0.65 * v);
+      // One glow along the top edge, tinted by where the sound sits: warm for lows,
+      // violet for mids, blue for highs.
+      const sum = lv.low + lv.mid + lv.high + 1e-6;
+      const mixed = [0, 1, 2].map((i) => (col.low[i] * lv.low + col.mid[i] * lv.mid + col.high[i] * lv.high) / sum);
+      const rgb = triplet(sum > 0.01 ? mixed : col.mid);
+      const g = ctx.createLinearGradient(0, 0, 0, depth * 0.6);
+      g.addColorStop(0, `rgba(${rgb},${a * 0.55})`);
+      g.addColorStop(0.4, `rgba(${rgb},${a * 0.16})`);
+      g.addColorStop(1, `rgba(${rgb},0)`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+      // Pools of light that drift slowly along the edge, each leaning on its own band.
+      SPOTS.forEach(({ at, band }, i) => {
+        const drift = Math.sin(t / 4000 + i * 2.3) * 0.04;
+        const w = Math.min(1, 0.5 * v + 0.5 * lv[band]);
+        blob((at + drift) * W, 0, W * 0.2, depth * (0.6 + 0.4 * w), rgb, a * (0.6 + 0.4 * w));
       });
     }
 

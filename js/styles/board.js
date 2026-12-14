@@ -20,8 +20,8 @@ const STORE = 'aod-clock/board';
 const MEMORY = 240;  // how many past messages to avoid repeating (~3 weeks of slots)
 
 const PALETTE = {
-  day:   { hi: [255, 255, 255], lo: [128, 128, 130], unlit: [26, 26, 28], glow: 1 },
-  night: { hi: [200, 0, 12],    lo: [92, 0, 7],      unlit: [24, 0, 3],   glow: 0.75 },
+  day:   { hi: [255, 255, 255], lo: [172, 172, 176], unlit: [26, 26, 28], glow: 1 },
+  night: { hi: [200, 0, 12],    lo: [140, 0, 10],     unlit: [24, 0, 3],   glow: 0.75 },
 };
 
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;

@@ -9,8 +9,8 @@
 //
 // iOS gives web apps no ambient-light or proximity sensor, so the front camera stands
 // in for both. While the Ambient face is showing the sensors stay open, but are read
-// sparingly (a phone running vision models flat out gets hot): about once a second,
-// faster only for a few seconds while a hand is in view. Nothing leaves the phone:
+// sparingly (a phone running vision models gets hot): every few seconds, faster only
+// for a few seconds while a hand is in view. Reactions can lag by 3–4 s; that's fine. Nothing leaves the phone:
 // each frame is shrunk to 48×36 brightness values (plus on-device face and hand models),
 // audio is reduced to a few loudness numbers, and both are thrown away immediately.
 
@@ -22,15 +22,15 @@ const DEG = Math.PI / 180;
 
 // Camera
 const FW = 48, FH = 36;          // analysed frame size
-const FRAME_MS = 1000;           // light + movement, once a second
-const FACE_MS = 2000;            // face detection, every 2 s
-const HAND_IDLE = 1000;          // hand detection when no hand is in view…
-const HAND_BUSY = 150;           // …and quicker for a few seconds while one is (waves are quick)
-const HAND_BUSY_FOR = 4000;
-const AUDIO_MS = 66;             // sound, ~15×/s: plenty for a soft glow
+const FRAME_MS = 3000;           // light + movement, every 3 s
+const FACE_MS = 6000;            // face detection, every 6 s
+const HAND_IDLE = 3000;          // hand detection when no hand is in view…
+const HAND_BUSY = 250;           // …and quicker for a few seconds once one is (waves are quick)
+const HAND_BUSY_FOR = 3500;
+const AUDIO_MS = 100;            // sound, 10×/s: plenty for a soft glow
 const SETTLE = 1500;             // ignore frames while auto-exposure settles
 const DARK_IN = 0.075, DARK_OUT = 0.15; // mean luma (0–1), with hysteresis
-const LIGHT_HOLD = 1500;         // a change in the light must hold this long
+const LIGHT_HOLD = 3000;         // a change in the light must hold this long
 const AWAY_FACE = 90e3;           // nobody seen this long → away (with face detection)
 const AWAY_MOTION = 120e3;       // … with movement only
 const BACK_AFTER = 3 * 60e3;     // away at least this long → "welcome back"
@@ -246,7 +246,7 @@ class Senses extends EventTarget {
 
   constraints(cam, mic) {
     return {
-      video: cam ? { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 10, max: 15 } } : false,
+      video: cam ? { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 5, max: 10 } } : false,
       audio: mic ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
     };
   }
@@ -375,7 +375,7 @@ class Senses extends EventTarget {
 
     // Light: auto-exposure flattens most of the range, but a dark room still reads
     // clearly darker (the camera runs out of exposure).
-    this.light = this.light == null ? f.mean : this.light + (f.mean - this.light) * 0.35;
+    this.light = this.light == null ? f.mean : this.light + (f.mean - this.light) * 0.6;
     this.judgeLight(t);
 
     // Movement: pixels that change between frames, after removing global brightness
@@ -390,7 +390,7 @@ class Senses extends EventTarget {
       const need = this.faceState === 'ready' ? 0.025 : 0.008;
       if (n / f.px.length > need) {
         this.moves.push(t);
-        this.moves = this.moves.filter((x) => t - x < 5000); // two hits in a few seconds
+        this.moves = this.moves.filter((x) => t - x < 10e3); // two hits in a few frames
         if (this.moves.length >= 2) this.seen();
       }
     }
