@@ -1,397 +1,291 @@
-// Context-aware one-liners for the message board.
+// Context-aware one-liners for the message boards.
 //
-// Every template is one sentence containing {name} and {time}. Templates carry
-// conditions; a message is picked per time slot (every 2–2.5 h) from those that
-// apply right now, weighted towards the most specific (special dates > notable
-// weather > weekday > time of day), avoiding anything shown recently.
+// Every template is one sentence with {time} in it (and usually {name}). Templates
+// carry conditions; a message is picked per time slot (every 2–3 h) from those that
+// apply right now, avoiding anything shown recently. Most lines are about the time
+// alone: weather, weekdays and dates add flavour, they aren't the point.
+//
+// The day is built around a 1:00 bedtime and a 9:30 wake-up (SLEEP, WAKE below).
 //
 // Syntax: {token} is filled in and glows bright; *words* glow bright too.
-//   p: time-of-day parts   d: weekdays (0 = Sun)   s: special date
-//   w: weather categories  k: temperature bands   f: flags that must hold
+//   p: parts of the day   d: weekdays (0 = Sun, judged on the waking day)
+//   s: special date       w: weather categories   k: temperature bands (°C, feels-like)
+//   f: flags that must hold   e: a sensor event this line answers (Ambient board only)
+//   top: shown whenever it applies
 
 import { toFont } from './font5x7.js';
-import { category, describe, band, toC, kmh, windUnit } from './weather.js';
+import { category, describe, band } from './weather.js';
+import { sunTimes } from './sun.js';
 
-// Slots: [startHour, endHour, part]. The message changes at each boundary.
+export const SLEEP = 1;    // usual bedtime, hours after midnight
+export const WAKE = 9.5;   // usual wake-up
+
+// Slots: [startHour, endHour, part]. The message changes at each boundary. Hours run
+// 1 → 25 so the late-night slot spans midnight (00:00–01:00 belongs to the evening before).
 const SLOTS = [
-  [0, 2.5, 'late'], [2.5, 5, 'late'], [5, 7.5, 'early'], [7.5, 10, 'morning'], [10, 12, 'morning'],
-  [12, 14.5, 'midday'], [14.5, 17, 'afternoon'], [17, 19.5, 'evening'], [19.5, 22, 'night'], [22, 24, 'night'],
+  [1, 3.5, 'small'], [3.5, 6, 'small'], [6, 8, 'dawn'], [8, 9.5, 'dawn'],
+  [9.5, 12, 'morning'], [12, 14.5, 'midday'], [14.5, 17, 'afternoon'],
+  [17, 19.5, 'evening'], [19.5, 22, 'night'], [22, 25, 'late'],
 ];
-const WORK = ['morning', 'midday', 'afternoon'];
-const DAY = ['early', 'morning', 'midday', 'afternoon', 'evening'];
-const AFTER = ['evening', 'night'];
+const AWAKE = ['morning', 'midday', 'afternoon', 'evening', 'night', 'late'];
+const DAYTIME = ['morning', 'midday', 'afternoon'];
+const LATER = ['evening', 'night', 'late'];
+const ASLEEP = ['small', 'dawn'];
 const WET = ['drizzle', 'rain', 'downpour', 'storm'];
 
 export const TEMPLATES = [
-  // ---- late night (00:00–05:00)
-  { p: 'late', t: "It's {time}, {name}: even your bugs are asleep." },
-  { p: 'late', t: '{time} and still up, {name}? Bold. Drink *water*.' },
-  { p: 'late', t: 'Nothing good gets decided at {time}, {name}. *Bed*.' },
-  { p: 'late', t: '{name}, every idea feels genius at {time}: verify at noon.' },
-  { p: 'late', t: '{time}, {name}: the *moon* has the night shift, clock out.' },
-  { p: 'late', t: "Psst {name}, it's {time}: tomorrow-you wants *sleep*." },
-  { p: 'late', t: '{time}: prime hours for owls, raccoons and {name}.' },
-  { p: 'late', t: "{name}, it's {time}: the internet will still exist at 9." },
-  { p: 'late', t: 'Still awake at {time}, {name}? Your *pillow* filed a complaint.' },
-  { p: 'late', t: '{time}, {name}: even the servers are in low power mode.' },
-  { p: 'late', t: '{name}, {time} is not a deadline, it is a *warning*.' },
-  { p: ['late', 'night'], f: ['dark'], t: '{temp} and dark at {time}, {name}: *blanket* o\'clock.' },
-  { p: 'late', t: "{time}, {name}. Whatever it is, it'll be smaller after *sleep*." },
-  { p: 'late', t: '{name}, at {time} the only thing compiling is *regret*.' },
-  { p: 'late', t: "{time}: the hour of 'just one more', {name}. It's never one." },
-  { p: 'late', t: '{time}, {name}: the fridge light is not a *sunrise*.' },
-  { p: 'late', t: '{name}, {time} is when tabs multiply. *Close* the laptop.' },
-  { p: 'late', t: 'Night owl report: {name}, still online at {time}.' },
-  { p: 'late', t: '{time}, {name}: write the idea down, then *sleep* on it.' },
-  { p: 'late', t: "{name}, it's {time}: your alarm is already judging you." },
-  { p: 'late', t: 'The {time} club has one member, {name}: *you*.' },
-  { p: 'late', t: '{time}, {name}: stars on, *lights* off.' },
-  { p: 'late', t: "{name}, it's {time}: dreams are free, go collect some." },
-  { p: 'late', t: '{time} and wide awake, {name}? Breathe in 4, out *8*.' },
-  { p: 'late', t: 'Technically, {time} is morning, {name}. Still: *bed*.' },
-  { p: 'late', t: '{name}, {time}: the bugs will look smaller in *daylight*.' },
+  // ---- morning (9:30–12): just up, fresh
+  { p: 'morning', t: "Morning, {name}. {time}, and today hasn't put a foot *wrong* yet." },
+  { p: 'morning', t: '{time}, {name}: coffee first. Then *greatness*. Then lunch.' },
+  { p: 'morning', t: '{name}, it\'s {time}. Brain finished booting. *Nice* hardware.' },
+  { p: 'morning', t: "{time}, {name}: today's to-do list is a little *scared* of you." },
+  { p: 'morning', t: "{time}. The world's been up for hours, {name}. You're right on *time*." },
+  { p: 'morning', t: '{time}: the day is a blank file, {name}. Name it something *good*.' },
+  { p: 'morning', t: '{name}, {time}. Fresh brain, fresh coffee, fresh *start*.' },
+  { p: 'morning', t: '{time}, {name}: one good hour can carry the whole *day*.' },
+  { p: 'morning', t: "{name}, it's {time}. Somewhere a cursor is blinking, waiting for *you*." },
+  { p: 'morning', t: "Good morning, {name}. {time}: zero bugs reported so *far*." },
+  { p: 'morning', t: "{time}, {name}: you're up, you're here. That's *half* the magic." },
+  { p: 'morning', t: '{name}, {time}: the sun spent all morning warming the day up *for* you.' },
+  { p: 'morning', t: '{time}, {name}. Big ideas are *cheaper* before noon.' },
+  { p: 'morning', t: 'Morning, {name}! {time} is a great time to start something *small*.' },
+  { p: 'morning', t: '{time}, {name}: the day called ahead. It says *you\'ve* got this.' },
+  { p: 'morning', t: "{name}, it's {time}. The first sip of coffee is a *legal* superpower." },
+  { p: 'morning', t: '{time}: fully charged and off the cable, {name}. *Same* as me.' },
 
-  // ---- early morning (05:00–07:30)
-  { p: 'early', t: 'Up at {time}, {name}? The sun barely beat you.' },
-  { p: 'early', t: 'Good morning {name}: {time}, and today is *unwritten*.' },
-  { p: 'early', t: '{time}, {name}: *coffee* first, ambition second.' },
-  { p: 'early', t: "Rise and shine, {name}: it's {time} and the world is quiet." },
-  { p: 'early', t: "{name}, it's {time}: early bird mode *activated*." },
-  { p: 'early', t: 'Morning {name}! At {time}, do the *hard thing* first.' },
-  { p: 'early', t: '{time}, {name}: stretch, sip, then *conquer*.' },
-  { p: 'early', t: '{name}, {time}: no notifications yet, enjoy the *silence*.' },
-  { p: 'early', t: '{time}, {name}: the day is a fresh *save file*.' },
-  { p: 'early', t: 'Morning {name}: {temp} and {cond} at {time}, dress for it.' },
-  { p: 'early', t: '{time} and {temp} out, {name}: today tops out at {hi}.' },
-  { p: 'early', f: ['beforeSunrise'], t: "Sunrise is at {sunrise}, {name}: you're early at {time}." },
-  { p: 'early', t: '{time}, {name}: the sunrise called, it is *impressed*.' },
-  { p: 'early', t: "{name}, {time}: the world is still loading. You're *ahead*." },
-  { p: 'early', t: 'Early start, {name}? {time}: *hydrate*, then caffeinate.' },
-  { p: 'early', t: '{time}, {name}: open the curtains, let the day *in*.' },
-  { p: 'early', t: "{name}, it's {time}: make the bed, win the *first* battle." },
-  { p: 'early', t: 'Morning {name}: {time} is the *quietest* hour, use it.' },
-  { p: 'early', t: '{time}, {name}: five minutes of nothing before everything.' },
-  { p: 'early', t: 'Hey {name}, {time}: the *kettle* believes in you.' },
-  { p: 'early', t: '{name}, at {time} even emails are asleep. Think *freely*.' },
-  { p: 'early', t: 'Good morning {name}! {time}, and no meetings exist yet.' },
-  { p: 'early', t: '{time}, {name}: plan the day before it plans *you*.' },
-  { p: 'early', t: '{time}, {name}: the early bird gets the *quiet*.' },
-  { p: 'early', t: '{name}, {time}: slow breakfast, fast *brain*.' },
-  { p: 'early', f: ['dark'], t: '{time} and still dark, {name}: you beat the *sun* up.' },
+  // ---- midday (12–14:30)
+  { p: 'midday', t: '{time}, {name}: lunch is a *meeting* with yourself. Attend.' },
+  { p: 'midday', t: "It's {time}, {name}. Halfway through the day and still *charming*." },
+  { p: 'midday', t: '{name}, {time}: the morning was the trailer. Now the *movie*.' },
+  { p: 'midday', t: '{time}, {name}: food first. Genius *reloads* after.' },
+  { p: 'midday', t: "Lunch o'clock, {name}. {time}, and your stomach has the *floor*." },
+  { p: 'midday', t: "{name}, it's {time}. A short walk is just *thinking* with legs." },
+  { p: 'midday', t: '{time}, {name}: the afternoon is a *fresh* tab.' },
+  { p: 'midday', t: '{time}: midday check-in, {name}. You\'re doing *better* than you think.' },
+  { p: 'midday', t: "It's {time}, {name}. Eat something that grew, not something that *beeped*." },
+  { p: 'midday', t: '{time}, {name}: the sun is at the top. So are *you*, apparently.' },
+  { p: 'midday', t: '{name}, {time}. Second half of the day: *home* advantage.' },
 
-  // ---- morning (07:30–12:00)
-  { p: 'morning', t: '{time}, {name}: deep work hours are now *open*.' },
-  { p: 'morning', t: 'Morning {name}! At {time} your brain is in *beast mode*.' },
-  { p: 'morning', t: "It's {time}, {name}: eat the *frog* before it eats you." },
-  { p: 'morning', t: "{name}, {time}: the inbox can wait, ideas can't." },
-  { p: 'morning', t: 'Coffee number two at {time}, {name}? No judgement.' },
-  { p: 'morning', t: 'Good morning {name}: {time} on a {day}, all systems *go*.' },
-  { p: 'morning', t: "Hey {name}, it's {time}: one small *win* before lunch?" },
-  { p: 'morning', t: "{time}, {name}: ship something, even if it's tiny." },
-  { p: 'morning', t: "{name}, it's {time}: close 12 tabs, open one *idea*." },
-  { p: 'morning', t: '{time}, {name}: future-you will thank present-you.' },
-  { p: 'morning', t: '{temp} and {cond} at {time}, {name}: good *focus* weather.' },
-  { p: 'morning', t: '{temp} at {time}, {hi} later: a *layers* day, {name}.' },
-  { p: 'morning', t: '{time}, {name}: *focus* now, scroll later.' },
-  { p: 'morning', t: "{name}, it's {time}: make the *list*, then ignore half." },
-  { p: 'morning', t: 'Status at {time}: {name} is caffeinated and *dangerous*.' },
-  { p: 'morning', t: '{time}, {name}: single-tasking is a *superpower*.' },
-  { p: 'morning', t: 'Morning {name}! {time}: notifications off, brain *on*.' },
-  { p: 'morning', t: "{time}, {name}: do the thing you're *avoiding* first." },
-  { p: 'morning', t: "{name}, it's {time}: that meeting could be an *email*." },
-  { p: 'morning', t: '{time} and the coffee is working, {name}. *Probably*.' },
-  { p: 'morning', t: '{name}, at {time} your attention is *premium*. Spend well.' },
-  { p: 'morning', t: '{time}, {name}: posture check. Yes, *you*.' },
-  { p: 'morning', t: '{time}, {name}: momentum beats *motivation*.' },
-  { p: 'morning', t: '{name}, {time}: one deep breath, then *dive* in.' },
-  { p: 'morning', t: "{time}, {name}: your brain's best hours are *now*." },
-  { p: 'morning', t: 'Hey {name}, {time}: *progress* over perfection today.' },
-  { p: 'morning', t: "{name}, it's {time}. Glasses of water so far: *one*?" },
-  { p: 'morning', t: '{time}, {name}: big task, small first *step*.' },
+  // ---- afternoon (14:30–17)
+  { p: 'afternoon', t: "{time}, {name}: the post-lunch fog is temporary. *You* aren't." },
+  { p: 'afternoon', t: "It's {time}, {name}. Tea has entered the *chat*." },
+  { p: 'afternoon', t: '{name}, {time}: plenty of afternoon left for one *great* thing.' },
+  { p: 'afternoon', t: '{time}, {name}: second wind loading. *Please* stand by.' },
+  { p: 'afternoon', t: '{time}: prime hours for *finishing* things, {name}.' },
+  { p: 'afternoon', t: '{name}, {time}. Ten-minute walks are *cheat codes*.' },
+  { p: 'afternoon', t: "{time}, {name}: the day's still young enough to *surprise* you." },
+  { p: 'afternoon', t: "It's {time}, {name}. Stretch like a cat. Nobody's *judging*." },
+  { p: 'afternoon', t: "{time}, {name}: you've done more today than this clock *has*." },
+  { p: 'afternoon', t: "{name}, it's {time}. Snack o'clock is a *recognised* time zone." },
+  { p: 'afternoon', t: "{time}, {name}: the hard part of the day is *behind* you." },
 
-  // ---- midday (12:00–14:30)
-  { p: 'midday', t: "{time}, {name}: lunch isn't optional, it's *strategy*." },
-  { p: 'midday', t: 'Halfway there, {name}: {time} and still standing.' },
-  { p: 'midday', t: "{name}, it's {time}: stand up, stretch, look far away." },
-  { p: 'midday', t: "Lunch o'clock, {name}: {time} and your stomach agrees." },
-  { p: 'midday', t: "{name}, {time}: drink *water*, you're mostly made of it." },
-  { p: 'midday', t: '{time}, {name}: morning done, afternoon *negotiable*.' },
-  { p: 'midday', t: "{name}, it's {time}: eat away from the screen today." },
-  { p: 'midday', t: "It's {time}, {name}: feed the human, then the backlog." },
-  { p: 'midday', t: "{time}: half the day gone, {name}, and that's okay." },
-  { p: 'midday', f: ['notWet', 'light'], k: ['mild', 'warm'], t: '{temp} and {cond} at {time}: eat outside, {name}.' },
-  { p: 'midday', t: '{time}, {name}: lunch break, not a *keyboard* picnic.' },
-  { p: 'midday', t: '{time}, {name}: halfway mark. *Refuel* for round two.' },
-  { p: 'midday', t: 'Snack check at {time}, {name}: *protein* beats a crash.' },
-  { p: 'midday', t: '{name}, {time}: step outside for 10, the screen will wait.' },
-  { p: 'midday', t: '{time}, {name}: look 20 feet away for *20 seconds*.' },
-  { p: 'midday', t: "{name}, it's {time}: chew slowly, emails can't *chase* you." },
-  { p: 'midday', t: "{time}, {name}: what's for lunch is a valid *priority*." },
-  { p: 'midday', t: '{name}, {time}: the afternoon is a fresh *tab*.' },
-  { p: 'midday', t: '{time} and hungry? Classic {name}. Eat something *green*.' },
-  { p: 'midday', t: '{name}, at {time} a walk counts as *productivity*.' },
-  { p: 'midday', t: '{time}, {name}: reply to one message, then go *eat*.' },
-  { p: 'midday', t: 'Lunch at {time}, {name}? Leftovers are *meal prep*.' },
-  { p: 'midday', f: ['light', 'notWet'], t: '{time}, {name}: go borrow some *vitamin D*.' },
-  { p: 'midday', t: '{name}, {time}: the second half starts *now*.' },
+  // ---- evening (17–19:30)
+  { p: 'evening', t: "{time}, {name}. The sky's about to do its *thing*. Look up." },
+  { p: 'evening', t: "It's {time}, {name}. Clocking out is also a *skill*." },
+  { p: 'evening', t: '{name}, {time}: dinner ideas welcome. Toast is a *valid* answer.' },
+  { p: 'evening', t: "{time}, {name}: work's done. The *fun* part of the day starts now." },
+  { p: 'evening', t: "{name}, it's {time}. Call someone who makes you *laugh*." },
+  { p: 'evening', t: '{time}, {name}: the evening shift is all yours. *No* manager.' },
+  { p: 'evening', t: '{time}, {name}: music up, *shoulders* down.' },
+  { p: 'evening', t: '{name}, {time}. Cook something. Even badly. *Especially* badly.' },
+  { p: 'evening', t: "It's {time}, {name}. Hours of prime owl time *ahead*." },
+  { p: 'evening', t: '{time}, {name}: the day did its job. Now it\'s *your* turn.' },
 
-  // ---- afternoon (14:30–17:00)
-  { p: 'afternoon', t: 'The {time} slump is real, {name}: walk it off.' },
-  { p: 'afternoon', t: "{name}, it's {time}: *tea* time and a second wind." },
-  { p: 'afternoon', t: '{time}, {name}: finish one thing before starting two.' },
-  { p: 'afternoon', t: 'Afternoon {name}: {time}, energy low, *standards* high.' },
-  { p: 'afternoon', t: '{time} and the finish line is in sight, {name}.' },
-  { p: 'afternoon', t: '{name}, at {time} a short *walk* beats a third coffee.' },
-  { p: 'afternoon', t: "{time}, {name}: answer that message you've been dodging." },
-  { p: 'afternoon', t: '{name}, {time}: snack, stretch, one more *push*.' },
-  { p: 'afternoon', t: 'Check-in, {name}: {time}, shoulders *down*, jaw unclenched.' },
-  { p: 'afternoon', t: '{time}, {name}: three small tasks or one good one?' },
-  { p: 'afternoon', f: ['notWet', 'light'], t: '{temp} and {cond}, {name}: {time} is *walk* weather.' },
-  { p: 'afternoon', t: '{time}, {name}: the afternoon wall is made of *paper*.' },
-  { p: 'afternoon', t: "{name}, it's {time}: one more *task*, then a victory lap." },
-  { p: 'afternoon', t: '{time}, {name}: drink *water*, headaches are messengers.' },
-  { p: 'afternoon', t: 'Afternoon {name}! {time}: perfect hour for *boring* tasks.' },
-  { p: 'afternoon', t: '{time}, {name}: open a window, *reboot* the brain.' },
-  { p: 'afternoon', t: '{name}, {time}: tidy the desk, tidy the *mind*.' },
-  { p: 'afternoon', t: "{time} already, {name}? Time flies when you're *busy*." },
-  { p: 'afternoon', t: "{name}, it's {time}: write tomorrow's first task *now*." },
-  { p: 'afternoon', t: '{time}, {name}: a 10-minute *nap* is a legit strategy.' },
-  { p: 'afternoon', t: '{name}, {time}: if it takes 2 minutes, do it *now*.' },
-  { p: 'afternoon', t: 'Afternoon check, {name}: {time}. Eaten? *Moved*? Good.' },
-  { p: 'afternoon', t: "{name}, {time}: you're closer to *done* than you think." },
-  { p: 'afternoon', t: '{time}, {name}: the coffee wore off, the *talent* did not.' },
-  { p: 'afternoon', t: "{time}, {name}: future plans? Today's *done* list first." },
+  // ---- night (19:30–22): the good hours begin
+  { p: 'night', t: '{time}, {name}. The night is young and so is the *playlist*.' },
+  { p: 'night', t: "{name}, it's {time}. Lights low, ideas *high*." },
+  { p: 'night', t: "{time}, {name}: the city's winding down. You're just *warming* up." },
+  { p: 'night', t: 'Evening, {name}. {time} is the start of your *best* hours.' },
+  { p: 'night', t: '{time}, {name}: the red glow means *relax*, not stop.' },
+  { p: 'night', t: "It's {time}, {name}. Nothing due. Everything *possible*." },
+  { p: 'night', t: '{name}, {time}. Perfect hour for a long *read* or a short film.' },
+  { p: 'night', t: '{name}, it\'s {time}. Quiet house, loud *thoughts*. Great combo.' },
+  { p: 'night', t: "{time}: prime time, {name}. And you're the *show*." },
+  { p: 'night', t: '{time}, {name}: dinner done? Then the night is *officially* open.' },
 
-  // ---- evening (17:00–19:30)
-  { p: 'evening', t: '{time}, {name}: close the laptop, open a window.' },
-  { p: 'evening', t: "Evening {name}! {time} is for things that aren't *work*." },
-  { p: 'evening', t: "{name}, it's {time}: what went *right* today?" },
-  { p: 'evening', t: 'Clocking out at {time}, {name}? You earned it.' },
-  { p: 'evening', t: '{time} and winding down, {name}: you did *good*.' },
-  { p: 'evening', t: '{name}, {time}: dinner, music, zero notifications.' },
-  { p: 'evening', t: '{time}, {name}: a good time to call someone you like.' },
-  { p: 'evening', t: "{name}, it's {time}: cook something, even if it's toast." },
-  { p: 'evening', t: '{time}, {name}: log off like you *mean* it.' },
-  { p: 'evening', t: '{temp}, {cond} evening, {name}: {time}, *cosy* mode.' },
-  { p: 'evening', f: ['dark'], t: '{time} and dark already, {name}: lamps on, pace down.' },
-  { p: 'evening', t: '{time}, {name}: the workday is *over*. Tell your brain.' },
-  { p: 'evening', t: "{name}, it's {time}: go outside, look at the *sky*." },
-  { p: 'evening', t: '{time}, {name}, dinner ideas: anything but *cereal*.' },
-  { p: 'evening', t: 'Evening {name}! {time}, perfect for a *slow* walk.' },
-  { p: 'evening', t: '{name}, {time}: work stays at work, even at *home*.' },
-  { p: 'evening', t: '{time}, {name}: put on music. The *good* one.' },
-  { p: 'evening', t: "{name}, it's {time}: text a friend back, they *miss* you." },
-  { p: 'evening', t: '{time}, {name}: your hobbies are *calling*. Pick up.' },
-  { p: 'evening', t: '{name}, {time}: nothing productive required. *Promise*.' },
-  { p: 'evening', t: '{time}, {name}: today is done. Tomorrow can *wait*.' },
-  { p: 'evening', t: '{name}, at {time} the couch is officially *open*.' },
-  { p: 'evening', t: 'Evening plan, {name}: {time}, food, fun, *feet up*.' },
-  { p: 'evening', t: '{name}, {time}: celebrate one *small* win from today.' },
-  { p: 'evening', t: "{time}, {name}: the best views aren't on *screens*." },
-  { p: 'evening', t: '{time}, {name}: recharge *yourself*, not just the phone.' },
+  // ---- late (22–01): night owl hours, entirely normal
+  { p: 'late', t: '{time}, {name}. The world logged off; the good ideas just logged *in*.' },
+  { p: 'late', t: "It's {time} and the house is quiet, {name}. Peak *you* hours." },
+  { p: 'late', t: "{name}, it's {time}. Everyone else is asleep, so you're *winning*." },
+  { p: 'late', t: '{time}, {name}: no emails, no pings, just you and the *good* stuff.' },
+  { p: 'late', t: '{name}, {time} is when side projects come *alive*.' },
+  { p: 'late', t: "{time}, {name}: the moon's on shift. You two make a good *team*." },
+  { p: 'late', t: "It's {time}, {name}. Somewhere a cat is also awake and *plotting*." },
+  { p: 'late', t: '{time}, {name}: the quietest office in town just *opened*.' },
+  { p: 'late', t: '{name}, {time}: perfect hour for one more chapter. Or *three*.' },
+  { p: 'late', t: '{time}, {name}. Night mode: on. Brain: *suspiciously* sharp.' },
+  { p: 'late', t: "It's {time}, {name}. Tomorrow's problems are *tomorrow-you's* department." },
+  { p: 'late', t: "{time}, {name}: the day's done talking. Now it *listens*." },
+  { p: 'late', t: "{name}, it's {time}. Great things get built at this hour. Also *toast*." },
+  { p: 'late', t: '{time}. Lo-fi beats were invented for exactly this, {name}.' },
+  { p: 'late', t: '{time}, {name}: the owls checked in. All *hoots* accounted for.' },
 
-  // ---- night (19:30–24:00)
-  { p: 'night', t: '{time}, {name}: screens down soon, *sleep* says thanks.' },
-  { p: 'night', t: 'Good evening {name}: {time}, time to *unplug*.' },
-  { p: 'night', t: '{name}, {time}: plan tomorrow in 3 bullets, then *rest*.' },
-  { p: 'night', t: '{time} already, {name}? The day flew. So did you.' },
-  { p: 'night', t: 'Wind-down mode, {name}: {time}, dim lights, slow thoughts.' },
-  { p: 'night', t: '{name}, {time}: read 10 pages of something not glowing.' },
-  { p: 'night', t: "It's {time}, {name}: the to-do list can sleep too." },
-  { p: 'night', t: '{time}, {name}: that email reads better at 9am.' },
-  { p: 'night', t: '{time}, {name}: brush, alarm, lights, *legend*.' },
-  { p: 'night', t: "{name}, it's {time}: doomscrolling is not a sleep aid." },
-  { p: 'night', t: '{temp} outside at {time}, {name}: *blanket* weather.' },
-  { p: 'night', t: '{name}, tomorrow hits {hiTmrw}: it is {time}, rest up.' },
-  { p: 'night', t: '{time}, {name}: blue light out, *books* in.' },
-  { p: 'night', t: "{time}, {name}: tomorrow's problems are *tomorrow's*." },
-  { p: 'night', t: '{time}, {name}: stretch for 5 minutes, *sleep* for 8 hours.' },
-  { p: 'night', t: '{name}, {time}: one episode means *one* episode.' },
-  { p: 'night', t: '{time}, {name}: progress saved. Time to *quit* the game.' },
-  { p: 'night', t: "{name}, it's {time}: cool room, dark room, *sleepy* room." },
-  { p: 'night', t: "{time}, {name}: jot tomorrow's top *three*, then rest." },
-  { p: 'night', t: "{name}, at {time} the best feature is *airplane mode*." },
-  { p: 'night', t: '{time}, {name}: something good happened today. Name *one*.' },
-  { p: 'night', t: "{name}, it's {time}: set the alarm, *forgive* it in advance." },
-  { p: 'night', t: '{time}, {name}: lights low, *thoughts* slower.' },
-  { p: 'night', t: 'Late-ish, {name}: {time}. Snacks now are a *trap*.' },
-  { p: 'night', t: "{name}, {time}: park the thoughts, they'll be there at *9*." },
-  { p: 'night', t: '{time} and quiet, {name}: the *best* kind of evening.' },
+  // ---- small hours (1–6): past bedtime, gently
+  { p: 'small', t: '{time}, {name}. Even night owls *roost* eventually.' },
+  { p: 'small', t: "It's {time}, {name}. Your pillow has been very *patient*." },
+  { p: 'small', t: "{name}, it's {time}. Whatever it is, it looks *smaller* after sleep." },
+  { p: 'small', t: '{time}, {name}. Officially tomorrow. Unofficially, *bedtime*.' },
+  { p: 'small', t: "{name}, it's {time}. Dreams are free and *showing* now." },
+  { p: 'small', t: '{time}, {name}: the stars have the night shift. Clock *out*.' },
+  { p: 'small', t: "{name}, {time}. Write it down: it'll still be brilliant at *noon*." },
+  { p: 'small', t: '{time}. Sleep is a feature, {name}, not a *bug*.' },
+  { p: 'small', t: '{time}, {name}: the fridge is not a *nightlight*.' },
+  { p: 'small', t: '{time}, {name}: still {wakeIn} of sleep on the table. *Grab* it.' },
+  { p: 'small', t: '{time}. Shh, {name}. The house is *recharging*. You too?' },
+  { p: 'small', t: '{name}, {time}: tomorrow-you just asked for a small *favour*. Bed.' },
 
-  // ---- weekdays
-  { d: [1], p: WORK, t: 'Monday at {time}, {name}: the week is a blank *canvas*.' },
-  { d: [1], p: DAY, t: '{name}, Monday, {time}: small steps still *count*.' },
-  { d: [1], p: DAY, t: "It's Monday, {name}: {time}, everyone is rebooting." },
-  { d: [2], p: DAY, t: 'Tuesday, {time}, {name}: the most *underrated* day.' },
-  { d: [2], p: DAY, t: "{time} on a Tuesday, {name}: Monday's chaos, no surprises." },
-  { d: [3], p: DAY, t: 'Wednesday {time}, {name}: halfway up the *hill*.' },
-  { d: [3], p: DAY, t: "{name}, it's hump day: {time}, downhill from here." },
-  { d: [4], p: DAY, t: 'Thursday {time}, {name}: *Friday* is loading.' },
-  { d: [4], p: DAY, t: '{name}, Thursday at {time}: finish strong, weekend is near.' },
-  { d: [5], p: DAY, t: "It's *Friday*, {name}! {time}: ship it, then celebrate." },
-  { d: [5], p: WORK, t: '{name}, Friday at {time}: no new fires, only *weekend*.' },
-  { d: [5], p: WORK, t: 'Friday {time}, {name}: the *weekend* lands in {wknd}.' },
-  { d: [5], p: DAY, t: 'TGIF {name}: {time}, and this week is almost *history*.' },
-  { d: [6], p: DAY, t: 'Saturday, {name}: {time} and nowhere to be. *Perfect*.' },
-  { d: [6], p: DAY, t: "{name}, it's Saturday {time}: do one thing just for *fun*." },
-  { d: [6], p: ['early', 'morning'], t: 'Slow Saturday, {name}: {time}, no alarms, no agenda.' },
-  { d: [0], p: DAY, t: 'Sunday {time}, {name}: recharging is not *lazy*.' },
-  { d: [0], p: DAY, t: "{name}, it's Sunday {time}: plan lightly, rest *heavily*." },
-  { d: [0], p: AFTER, t: 'Sunday {time}, {name}: set up Monday-you for a *win*.' },
-  { d: [1], p: DAY, t: 'Monday {time}, {name}: strong coffee, *gentle* goals.' },
-  { d: [1], p: WORK, t: 'Monday at {time}, {name}: just win *this* hour.' },
-  { d: [2], p: DAY, t: 'Tuesday {time}, {name}: momentum day, keep *rolling*.' },
-  { d: [2], p: WORK, t: "{name}, it's {time} on Tuesday: quiet day, big *progress*." },
-  { d: [3], p: DAY, t: "Midweek {time}, {name}: you're *halfway* there." },
-  { d: [3], p: WORK, t: '{name}, Wednesday {time}: *adjust* the plan.' },
-  { d: [4], p: DAY, t: '{name}, Thursday {time}: almost Friday, still *focused*.' },
-  { d: [4], p: AFTER, t: 'Thursday at {time}, {name}: make plans for the *weekend*.' },
-  { d: [5], p: WORK, t: '{name}, Friday {time}: never deploy on a *Friday*.' },
-  { d: [5], p: AFTER, t: 'Friday night, {name}: {time} and the week is *done*.' },
-  { d: [6], p: ['early', 'morning'], t: 'Saturday {time}, {name}: sleep in, *guilt* out.' },
-  { d: [6], p: AFTER, t: 'Saturday night, {name}! {time}: go do something *fun*.' },
-  { d: [6], p: ['midday', 'afternoon'], t: "{name}, Saturday at {time}: chores can wait, *joy* can't." },
-  { d: [0], p: ['early', 'morning'], t: 'Lazy Sunday, {name}: {time}, *pyjamas* are a dress code.' },
-  { d: [0], p: ['morning', 'midday'], t: '{name}, Sunday {time}: brunch is a meal *and* a mood.' },
-  { d: [0], p: AFTER, t: 'Sunday night, {name}: {time}, pack the bag, *rest* the head.' },
-  { d: [0], p: ['afternoon'], t: 'Sunday {time}, {name}: slow coffee, *slow* thoughts.' },
-  { d: [0, 6], p: ['early', 'morning'], t: "{name}, it's the *weekend*: {time}, no alarms needed." },
+  // ---- dawn (6–9:30): you're asleep; for the half-open eye
+  { p: 'dawn', t: '{time}, {name}. Shh, still {wakeIn} of *sleep* left.' },
+  { p: 'dawn', t: "It's {time}. The world is waking up so you don't *have* to, {name}." },
+  { p: 'dawn', t: "{time}: early birds are out. You're the *smart* bird, {name}." },
+  { p: 'dawn', t: '{name}, it\'s {time}. Snooze *responsibly*.' },
+  { p: 'dawn', t: '{time}, {name}: the sun is up. Nobody said *you* had to be.' },
+  { p: 'dawn', t: '{time}. Good morning, {name}. Or good *night*, if you\'re still in it.' },
+  { p: 'dawn', t: "It's {time}, {name}. A whole new day, still in the *wrapper*." },
+  { p: 'dawn', t: '{time}: the day has loaded, {name}. Press start when *ready*.' },
+  { p: 'dawn', t: "{name}, it's {time}. Nothing urgent has happened. *Promise*." },
+  { p: 'dawn', t: '{time}, {name}: the morning is being *pre-heated* for you.' },
 
-  // ---- weather
-  { w: ['clear'], f: ['light'], t: 'Clear skies and {temp}, {name}: get some *sun*, {time}.' },
-  { w: ['clear'], f: ['light'], t: '{name}, {time}: {temp} and not a cloud in sight.' },
-  { w: ['clear'], f: ['dark'], t: 'Clear and {temp} at {time}, {name}: the *stars* are on.' },
-  { w: ['cloudy'], t: '{temp} and {cond} at {time}, {name}: moody sky, clear mind.' },
-  { w: ['cloudy'], f: ['light'], t: 'Grey skies, {temp}, {time}: prime *focus* weather, {name}.' },
-  { w: ['fog'], t: 'Foggy at {time}, {name}: {temp} and very mysterious.' },
-  { w: ['fog'], t: "{name}, it's {temp} and *foggy*: {time}, world in soft focus." },
-  { w: ['drizzle'], t: 'Drizzle, {temp}, {time}: {name}, a *hood* will do.' },
-  { w: ['drizzle'], t: "{name}, it's drizzling at {time}: nature's *mist mode*." },
-  { w: ['rain'], t: "It's raining, {name}: {temp} at {time}, *tea* weather." },
-  { w: ['rain'], t: 'Rain at {time}, {name}: *umbrella*, or embrace the chaos.' },
-  { w: ['rain'], t: '{name}, {temp} and rainy at {time}: the plants are thrilled.' },
-  { w: ['downpour'], t: "It's pouring at {time}, {name}: {temp}, stay *inside*." },
-  { w: ['storm'], t: 'Thunderstorms at {time}, {name}: stay in, *unplug*, chill.' },
-  { w: ['storm'], t: "{name}, stormy and {temp}: {time}, nature's doing *bass drops*." },
-  { w: ['snow'], t: 'Snow at {time}, {name}! {temp}: hot drink, warm socks.' },
-  { w: ['snow'], t: "{name}, it's snowing: {temp} at {time}, the world went *quiet*." },
-  { k: ['hot'], t: "It's {temp} at {time}, {name}: *water* is your best friend." },
-  { k: ['hot'], t: 'Feels like {feels} at {time}, {name}: shade is a *lifestyle*.' },
-  { k: ['hot'], t: 'Scorching {temp} at {time}, {name}: the AC deserves a raise.' },
-  { k: ['warm'], f: ['light', 'notWet'], t: '{temp} at {time}, {name}: *t-shirt* weather, officially.' },
-  { k: ['cold'], t: '{temp} at {time}, {name}: jacket on, *main character* mode.' },
-  { k: ['cold', 'freezing'], t: '{name}, {temp} feels like {feels} at {time}: *layers*.' },
-  { k: ['freezing'], t: '{temp} at {time}, {name}: even penguins would stay in.' },
-  { f: ['windy'], t: 'Windy at {time}, {name}: {wind} gusts, hold your *hat*.' },
-  { f: ['windy'], t: '{name}, {wind} winds and {temp} at {time}: stay *grounded*.' },
-  { f: ['rainLater'], t: "{name}, {rain} chance of rain soon: it's {time}, take an *umbrella*." },
-  { f: ['rainLater'], t: 'Dry at {time}, {name}, but {rain} odds of *rain* later.' },
-  { f: ['uvHigh'], t: 'UV hits {uv} today, {name}: *sunscreen* at {time} is self-care.' },
-  { f: ['perfect'], t: '{temp}, {cond}, {time}: *perfect*, {name}. Go out.' },
-  { f: ['perfect'], t: "{name}, it's {temp} and lovely at {time}: this weather is a *gift*." },
-  { f: ['sunsetSoon'], t: 'Sunset at {sunset}, {name}: {time} now, *golden hour* soon.' },
-  { f: ['sunsetSoon'], t: "The sun clocks out at {sunset}, {name}: catch it, it's {time}." },
-  { f: ['humid'], t: '{temp} and sticky at {time}, {name}: the air is basically *soup*.' },
-  { w: ['clear'], f: ['light'], t: '{time}, {name}: blue sky, {temp}. *Sunglasses* on.' },
-  { w: ['clear'], f: ['dark'], t: '{name}, {temp} and clear at {time}: look *up* tonight.' },
-  { w: ['cloudy'], t: '{name}, {cond} and {temp} at {time}: cosy *hoodie* day.' },
-  { w: ['cloudy'], t: 'Cloud cover at {time}, {name}: {temp}, very *cinematic*.' },
-  { w: ['fog'], t: '{time}, {name}: fog outside, {temp}, drive *slowly*.' },
-  { w: ['rain'], t: '{time}, {name}: {temp}, rain on the window, *lo-fi* on.' },
-  { w: ['rain'], p: AFTER, t: '{name}, rain at {time}: perfect excuse to stay *in*.' },
-  { w: ['drizzle'], t: 'Light rain at {time}, {name}: {temp}, not worth the *drama*.' },
-  { w: ['downpour'], t: "{name}, it's bucketing down at {time}: {temp}, *boots* on." },
-  { w: ['storm'], t: 'Thunder at {time}, {name}: charge the *important* stuff.' },
-  { w: ['snow'], t: '{name}, snow and {temp} at {time}: *snowman* or soup?' },
-  { k: ['hot'], t: '{temp} at {time}, {name}: move slow, drink *cold*.' },
-  { k: ['warm'], f: ['notWet'], t: '{name}, {temp} at {time}: windows open, *ice* in the glass.' },
-  { k: ['mild'], f: ['light', 'notWet'], t: '{temp} at {time}, {name}: not hot, not cold. *Ideal*.' },
-  { k: ['cool'], t: '{name}, {temp} at {time}: light *jacket* weather.' },
-  { k: ['cold'], t: 'Brr, {temp} at {time}, {name}: *tea* is a heating system.' },
-  { k: ['freezing'], t: "{name}, it's {temp} at {time}: frosty out, *gloves* on." },
-  { f: ['windy'], t: "{time}, {name}: {wind} winds, bad hair day isn't your *fault*." },
-  { f: ['uvHigh'], t: '{name}, UV is {uv} at {time}: shade, hat, *SPF*.' },
-  { f: ['rainLater'], p: DAY, t: '{time}, {name}: dry now, {rain} chance of *rain* later.' },
-  { p: AFTER, t: "{name}, it's {time}: tomorrow brings {hiTmrw}, plan the *outfit*." },
-  { p: ['early', 'morning'], t: '{time}, {name}: high of {hi}, low of {lo}, *layers* win.' },
-  { p: AFTER, f: ['dark'], t: '{time}, {name}: {temp} out and the *lamps* are on.' },
+  // ---- any waking hour
+  { p: AWAKE, t: "{name}, it's {time}. That's the whole message. *Enjoy* it." },
+  { p: AWAKE, t: 'Breaking: it\'s {time} and {name} is *still* excellent.' },
+  { p: AWAKE, t: '{time}, {name}. This clock is *rooting* for you.' },
+  { p: AWAKE, t: "{time}, {name}: you're doing better than your *to-do list* thinks." },
+  { p: AWAKE, t: '{name}, {time}. Small steps still go *places*.' },
+  { p: AWAKE, t: 'Plot twist, {name}: it\'s already {time}. A *good* twist.' },
+  { p: AWAKE, t: '{time}, {name}: still here, still *ticking*. Same.' },
+  { p: AWAKE, t: "Fun fact, {name}: it's {time}. That's the fact. It's *fun*." },
+  { p: AWAKE, t: "{time}. If anyone asks, {name}, you're *exactly* on schedule." },
+  { p: AWAKE, t: '{time}, {name}: you look good from here. Trust me, I\'m a *clock*.' },
+  { p: AWAKE, t: '{time}, {name}. Every minute so far today: *handled*.' },
+  { p: AWAKE, t: "{name}, it's {time}. I'd high-five you, but: *no* hands." },
+  { p: AWAKE, t: '{time}, {name}. Two hands on a clock, zero *doubts* about you.' },
 
-  // ---- informative
-  { p: DAY, t: 'Day {doy} of {year}, {name}: {time}, make it *count*.' },
-  { p: DAY, t: '{name}, {left} days left in {year}: {time}, no pressure.' },
-  { p: WORK, t: 'Week {week}, {day}, {time}: steady *progress*, {name}.' },
-  { p: ['early', 'morning'], t: '{name}, {daylight} of daylight today: {time}, use it.' },
-  { p: DAY, t: '{time} on {day}, {name}: {month} is {monthPct} done.' },
-  { p: DAY, t: '{name}, {year} is {yearPct} done: {time}, *finish* strong.' },
-  { p: DAY, t: 'Week {week} of 52, {name}: {time}, keep it *steady*.' },
-  { p: DAY, t: "{left} days to go in {year}, {name}: {time}, start that *thing*." },
-  { p: ['morning', 'midday', 'afternoon'], f: ['light'], t: 'Sunset at {sunset}, {name}: {time} now, plan the *walk*.' },
-  { p: DAY, t: 'Daylight: {sunrise} to {sunset}. It is {time}, {name}.' },
-  { p: [...DAY, 'night'], t: "{name}, it's {time}. That's it. That's the *message*." },
-  { p: [...DAY, 'night'], t: "Breaking news: it's {time}, and {name} is doing *great*." },
-  { p: [...DAY, 'night'], t: '{time}, {name}: this clock believes in *you*.' },
-  { p: [...DAY, 'night'], t: "{time}, {name}: you're doing better than the *to-do list* says." },
-  { p: DAY, t: "Plot twist, {name}: it's already {time}." },
+  // ---- weekdays (judged on the waking day: 00:30 on Saturday is still Friday night)
+  { d: [1], p: AWAKE, t: '{time} on a Monday, {name}. Fresh week, *unlimited* plot.' },
+  { d: [1], p: DAYTIME, t: "Monday, {time}, {name}: the week's first page. Write it *nicely*." },
+  { d: [1], p: AWAKE, t: "{name}, it's Monday {time}. Every season needs a *pilot* episode." },
+  { d: [2], p: AWAKE, t: "Tuesday, {time}, {name}: Monday's *cooler* sibling." },
+  { d: [2], p: DAYTIME, t: '{time}, Tuesday. Nobody expects much from Tuesday, {name}. *Surprise* it.' },
+  { d: [3], p: AWAKE, t: "Wednesday {time}, {name}: the week's *summit*. Enjoy the view." },
+  { d: [3], p: AWAKE, t: "{name}, it's Wednesday. {time}, and it's *downhill* to the weekend." },
+  { d: [4], p: AWAKE, t: "Thursday {time}, {name}: Friday's *opening act*." },
+  { d: [4], p: AWAKE, t: '{name}, Thursday at {time}: the weekend can *smell* you coming.' },
+  { d: [5], p: AWAKE, t: "It's *Friday*, {name}! {time}, and the weekend is in the *lobby*." },
+  { d: [5], p: DAYTIME, t: "{name}, it's Friday {time}. The weekend lands in {wknd}." },
+  { d: [5], p: LATER, t: 'Friday night, {name}. {time} and *nothing* is due.' },
+  { d: [5], p: AWAKE, t: '{time} on a Friday, {name}. The week is a *highlight reel* now.' },
+  { d: [6], p: AWAKE, t: "Saturday, {name}. {time} and no agenda. *Chef's kiss*." },
+  { d: [6], p: DAYTIME, t: "{name}, it's Saturday {time}. Do one thing purely for *fun*." },
+  { d: [6], p: LATER, t: 'Saturday night, {name}! {time}: go be *legendary*.' },
+  { d: [6], p: ['dawn', 'morning'], t: 'Saturday {time}, {name}: the alarm has the day off. So do *you*.' },
+  { d: [0], p: AWAKE, t: 'Sunday {time}, {name}: rest is *productive*. Look it up.' },
+  { d: [0], p: DAYTIME, t: "{name}, it's Sunday {time}. Slow coffee, slower *plans*." },
+  { d: [0], p: LATER, t: 'Sunday night, {name}. {time}: the week ahead is *lucky* to have you.' },
+  { d: [0], p: ['dawn', 'morning'], t: 'Lazy Sunday, {name}: {time}, and pyjamas count as *formalwear*.' },
+
+  // ---- weather (bands are °C, feels-like; tuned so 15° is a sweater, not a crisis)
+  { k: ['freezing'], t: '{temp} at {time}, {name}! Even the *air* wants a blanket.' },
+  { k: ['cold'], t: '{temp} at {time}, {name}. Hoodie season is *officially* open.' },
+  { k: ['cold'], t: "{name}, it's {temp}. {time}: the perfect excuse for a *hot* drink." },
+  { k: ['chilly'], t: '{temp} and crisp at {time}, {name}. *Sweater* weather, the good kind.' },
+  { k: ['chilly'], f: ['light'], t: "{name}, {temp} outside. {time}, and the air has *opinions*." },
+  { k: ['pleasant'], t: '{temp} at {time}, {name}. Weather this good should be *illegal*.' },
+  { k: ['pleasant'], f: ['light', 'notWet'], t: "{name}, it's {temp} and {cond}. {time}: go collect some *sun*." },
+  { k: ['pleasant'], f: ['dark', 'notWet'], t: '{time}, {name}: {temp} and calm. Open a *window*, let the night in.' },
+  { k: ['warm'], t: '{temp} at {time}, {name}. Cold drinks are now *mandatory*.' },
+  { k: ['warm'], f: ['light', 'notWet'], t: '{name}, {temp} out. {time}: shade is the new *VIP* section.' },
+  { k: ['hot'], t: '{temp} at {time}, {name}. The sun is doing a *lot* today.' },
+  { k: ['hot'], t: "{name}, it's {temp}. {time}: stay cool. *Literally*." },
+  { w: ['clear'], f: ['light'], t: '{time}, {name}: not a single cloud on duty. *Blue* sky day.' },
+  { w: ['clear'], f: ['dark'], t: '{name}, clear skies at {time}. The *stars* are out tonight.' },
+  { w: ['cloudy'], t: "{time}, {name}: the sky's in *soft focus* today." },
+  { w: ['fog'], t: '{time}, {name}. Foggy out: the world went into *airplane mode*.' },
+  { w: ['drizzle'], t: "{time}, {name}: drizzle. The sky's just *misting* its plants." },
+  { w: ['rain'], t: 'Rain at {time}, {name}. Chai and a window seat, *obviously*.' },
+  { w: ['rain'], t: "{name}, it's raining. {time}: the best *soundtrack* is free today." },
+  { w: ['downpour'], t: "{time}, {name}: it's pouring. Indoors is the new *outdoors*." },
+  { w: ['storm'], t: "Thunder at {time}, {name}. The sky's doing *drum solos*." },
+  { w: ['snow'], t: 'Snow at {time}, {name}! The world went *quiet* for you.' },
+  { f: ['windy'], t: '{time}, {name}: {wind} winds. Hair: *dramatic*. Vibes: same.' },
+  { f: ['rainLater'], p: AWAKE, t: '{time}, {name}. {rain} chance of rain later: the *umbrella* wants a walk.' },
+  { f: ['uvHigh'], t: '{name}, UV hits {uv} today. {time}: sunscreen is *self-respect*.' },
+  { f: ['perfect'], t: '{temp} and {cond} at {time}, {name}. It\'s *perfect* out. Go.' },
+  { f: ['sunsetSoon'], t: "Sunset's at {sunset}, {name}. {time}: free *show* in the sky soon." },
+  { f: ['sunsetSoon'], t: '{time}, {name}: golden hour at {sunset}. Find a *window*.' },
+  { f: ['humid'], t: '{temp} and humid at {time}, {name}. The air is basically *soup*.' },
+  { f: ['lengthening'], p: AWAKE, t: '{time}, {name}: the days are growing. {gain} of daylight since the *solstice*.' },
 
   // ---- special dates
-  { s: 'newyear', t: 'Happy *New Year*, {name}! {time} on day one: fresh start.' },
-  { s: 'nye', t: 'Last day of {year}, {name}: {time}, finish it in *style*.' },
-  { s: 'xmaseve', t: '*Christmas Eve*, {name}: {time}, cosy mode fully on.' },
-  { s: 'xmas', t: '*Merry Christmas*, {name}! {time}: eat, rest, repeat.' },
-  { s: 'halloween', t: 'Happy *Halloween*, {name}: {time}, spooky hours ahead.' },
-  { s: 'valentines', t: "Happy *Valentine's*, {name}: {time}, send a nice text." },
-  { s: 'piday', t: 'Happy *Pi Day*, {name}: {time}, have 3.14 slices of pie.' },
-  { s: 'aprilfools', t: "*April 1st*, {name}: it's {time}, allegedly. Trust no one." },
-  { s: 'fri13', t: '*Friday the 13th*, {name}: {time}, avoid ladders today.' },
-  { s: 'leap', t: '*Leap day*, {name}! A bonus {day}: {time}, spend it well.' },
-  { s: 'monthstart', p: DAY, t: 'New month, {name}: {month} starts now, {time}.' },
-  { s: 'monthend', p: DAY, t: 'Last day of {month}, {name}: {time}, close it out *strong*.' },
-  { s: 'newyear', t: 'New year, {name}! {time}: *resolutions* optional.' },
-  { s: 'nye', t: "New Year's Eve, {name}: {time}, the year's final *lap*." },
-  { s: 'xmaseve', t: "{name}, it's {time} on *Christmas Eve*: cookies out?" },
-  { s: 'xmas', t: '{time} on *Christmas*, {name}: zero emails, extra dessert.' },
-  { s: 'halloween', t: "{name}, it's {time} on *Halloween*: guard the snacks." },
-  { s: 'valentines', t: "{time}, {name}: *Valentine's Day*, be kind to you too." },
-  { s: 'piday', t: '{time} on *Pi Day*, {name}: 3.14 reasons to eat pie.' },
-  { s: 'aprilfools', t: '{name}, {time}: today, *question everything*. Even this.' },
-  { s: 'fri13', t: '{time}, {name}: *Friday the 13th*, walk around ladders.' },
-  { s: 'monthstart', p: DAY, t: "{name}, it's {time} on day one of {month}: *fresh* page." },
-  { s: 'monthend', p: DAY, t: '{month} wraps up today, {name}: {time}, *tie* loose ends.' },
+  { s: 'newyear', t: 'Happy *New Year*, {name}! {time} on day one. Fresh *everything*.' },
+  { s: 'newyear', t: '{time}, {name}: brand new year, *zero* mistakes in it.' },
+  { s: 'nye', t: "*New Year's Eve*, {name}! {time}: one last lap. Make it a *good* one." },
+  { s: 'nye', t: "{time} on the year's last day, {name}. What a *run*." },
+  { s: 'xmaseve', t: '*Christmas Eve*, {name}. {time}, and cosy mode is fully *on*.' },
+  { s: 'xmas', t: '*Merry Christmas*, {name}! {time}: eat, rest, *repeat*.' },
+  { s: 'xmas', t: '{time} on *Christmas*, {name}. Zero emails, extra *dessert*.' },
+  { s: 'halloween', t: 'Happy *Halloween*, {name}. {time}: guard the *snacks*.' },
+  { s: 'valentines', t: "*Valentine's Day*, {name}. {time}: send someone a *nice* text." },
+  { s: 'piday', t: 'Happy *Pi Day*, {name}! {time}: 3.14 slices of pie, *minimum*.' },
+  { s: 'aprilfools', t: "*April 1st*, {name}. It's {time}, *allegedly*. Trust no one." },
+  { s: 'fri13', t: '*Friday the 13th*, {name}. {time}, and your luck looks *fine* to me.' },
+  { s: 'leap', t: '*Leap day*, {name}! A bonus {day} at {time}. *Free* day, spend it well.' },
+  { s: 'monthstart', p: AWAKE, t: 'New month, {name}. {time}, and {month} is *all* yours.' },
+  { s: 'monthstart', p: AWAKE, t: "{time}, {name}: page one of {month}. *Nice* handwriting so far." },
+
+  // ---- Ambient board: what the sensors notice
+  { top: true, f: ['nosenses'], t: "Hi {name}. Tap me and switch on my *senses*. It's {time}." },
+  { e: 'back', t: 'Welcome back, {name}! You were gone {away}. It\'s {time}.' },
+  { e: 'back', t: "{name}'s back! {time}. I *totally* didn't count the {away}." },
+  { e: 'back', t: "There you are, {name}. {away} away, {time} now. *Missed* you." },
+  { e: 'back', t: '{time}. {name} has re-entered the *building*. Away: {away}.' },
+  { e: 'back', f: ['overnight'], t: "Good morning, {name}! It's {time}. I kept the *night* safe for you." },
+  { e: 'back', f: ['overnight'], t: "{time}, {name}: you're up! The desk *missed* you." },
+  { e: 'lightsOff', t: "Lights off at {time}, {name}? I'll go *red* for your eyes." },
+  { e: 'lightsOff', t: '{time}, {name}: it got dark. Dimming to *ember* mode.' },
+  { e: 'lightsOn', p: AWAKE, t: 'Lights on! {time}, {name}. I can *see* again.' },
+  { e: 'lightsOn', p: ASLEEP, t: '{time}, {name}? Lights on *this* early? Bold.' },
+  { e: 'lifted', t: 'Whoa, {name}! I get *dizzy*. It\'s {time}, put me down gently.' },
+  { e: 'lifted', t: "{time}, {name}: I'm a desk clock, not a *pocket* clock." },
+  { e: 'longSit', p: AWAKE, t: "{name}, you've been here {sat}. {time}: the *chair* needs a break." },
+  { e: 'longSit', p: AWAKE, t: '{sat} at the desk, {name}. {time}: a *stretch* would be legendary.' },
+  { f: ['knock'], t: 'Knock knock. Who\'s there? It\'s {time}, {name}. *Ta-da*.' },
+  { f: ['knock'], t: 'You knocked, {name}? Fresh message, served at *{time}*.' },
+  { f: ['lively'], t: "Sounds lively in here, {name}. {time}, and I'm *glowing* about it." },
+  { f: ['lively'], t: '{time}, {name}: great *acoustics* in here today.' },
+  { f: ['lively'], p: LATER, t: "{time}, {name}. Turn it *up*, I'll do the lights." },
+  { f: ['roomDark'], p: LATER, t: '{time}, {name}. Dark room, red glow. Very *cinematic*.' },
+  { f: ['roomDark'], p: AWAKE, t: '{name}, {time}: just you, me and the *dark*. Cosy.' },
 ];
 
-// Second sentences: a live fact appended to the message when it fits, so the board
-// carries a little more information. Same conditions as templates.
+// Weather lines are for waking hours: nobody needs the temperature at 3am.
+TEMPLATES.forEach((t) => { if ((t.k || t.w) && !t.p) t.p = AWAKE; });
+
+// Second sentences: a live fact added to some messages when it fits. Same conditions
+// as templates. Only shown now and then, so most messages stay about the time.
 export const TAILS = [
-  { t: 'Outside: {temp} and {cond}.' },
-  { t: "It's {temp} out, feels like {feels}." },
-  { p: ['early', 'morning', 'midday'], t: 'Today: high of {hi}, low of {lo}.' },
-  { p: ['afternoon', 'evening', 'night', 'late'], t: 'Tomorrow peaks at {hiTmrw}.' },
-  { f: ['rainLater'], t: 'Rain odds in the next hours: {rain}.' },
-  { f: ['light'], p: ['morning', 'midday', 'afternoon'], t: 'Sunset today is at {sunset}.' },
-  { f: ['sunsetSoon'], t: 'Sunset is at {sunset}, catch it.' },
-  { f: ['beforeSunrise'], t: 'Sunrise comes at {sunrise}.' },
-  { f: ['windy'], t: 'Wind is gusting at {wind}.' },
-  { f: ['uvHigh'], t: 'UV index today: {uv}.' },
-  { p: ['early', 'morning', 'midday', 'afternoon', 'evening'], t: 'Today is {dayPct} done already.' },
-  { t: '{month} is {monthPct} done.' },
-  { t: '{year} is {yearPct} done.' },
-  { t: 'This is week {week} of 52.' },
-  { t: 'Only {left} days left in {year}.' },
-  { t: "It's day {doy} of {year}." },
-  { p: ['early', 'morning'], t: 'You get {daylight} of daylight today.' },
-  { d: [5], t: 'The weekend starts in {wknd}.' },
+  { p: AWAKE, t: 'Outside: {temp} and {cond}.' },
+  { p: AWAKE, t: "It's {temp} out, feels like {feels}." },
+  { p: ['morning', 'midday'], t: 'Today tops out at {hi}.' },
+  { p: LATER, t: 'Tomorrow peaks at {hiTmrw}.' },
+  { f: ['rainLater'], p: AWAKE, t: '{rain} chance of rain soon.' },
+  { f: ['light'], p: DAYTIME, t: 'Sunset is at {sunset}.' },
+  { d: [5], p: DAYTIME, t: 'The weekend starts in {wknd}.' },
+  { f: ['lengthening'], p: AWAKE, t: 'Daylight is up {gain} since the solstice.' },
+  { p: ASLEEP, t: 'Alarm-free for {wakeIn} more.' },
 ];
+const TAIL_ODDS = 0.4;
 
-// Data tokens glow bright; context words ({day}, {month}, {year}) stay normal.
-const QUIET = new Set(['day', 'month', 'year']);
+// Data tokens glow bright; context words ({day}, {month}) stay normal.
+const QUIET = new Set(['day', 'month']);
 
 const hash = (s) => {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
-  return (h >>> 0).toString(36);
+  return h >>> 0;
 };
-TEMPLATES.forEach((t) => (t.id = hash(t.t)));
-TAILS.forEach((t) => (t.id = hash(t.t)));
+TEMPLATES.forEach((t) => (t.id = hash(t.t).toString(36)));
+TAILS.forEach((t) => (t.id = hash(t.t).toString(36)));
 
 /* ---------------- context ---------------- */
 
@@ -404,59 +298,79 @@ export function fmtTime(d, hour24) {
   return `${((d.getHours() + 11) % 12) + 1}:${m}${d.getHours() < 12 ? 'am' : 'pm'}`;
 }
 
-function isoWeek(d) {
-  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-  const day = t.getUTCDay() || 7;
-  t.setUTCDate(t.getUTCDate() + 4 - day);
-  const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
-  return Math.ceil(((t - y0) / 864e5 + 1) / 7);
+/** A duration in minutes, as "45 min" or "2h 05m". */
+export function fmtDur(min) {
+  min = Math.max(1, Math.round(min));
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return m ? `${h}h ${String(m).padStart(2, '0')}m` : `${h}h`;
+}
+
+/** The waking day `d` belongs to: until SLEEP o'clock it's still the evening before. */
+function wakingDay(d) {
+  return new Date(d.getTime() - SLEEP * 3600e3);
 }
 
 export function slotOf(d) {
-  const h = d.getHours() + d.getMinutes() / 60;
+  let h = d.getHours() + d.getMinutes() / 60;
+  if (h < SLEEP) h += 24;
   const i = SLOTS.findIndex(([a, b]) => h >= a && h < b);
-  return { index: i, part: SLOTS[i][2], key: `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}#${i}` };
+  const w = wakingDay(d);
+  return { index: i, part: SLOTS[i][2], key: `${w.getFullYear()}-${w.getMonth() + 1}-${w.getDate()}#${i}` };
+}
+
+const daylight = (d, geo) => {
+  const s = sunTimes(d, geo.lat, geo.lon);
+  return s.sunrise && s.sunset ? s.sunset - s.sunrise : null;
+};
+
+/** Minutes of daylight gained since the last winter solstice, while days are getting longer. */
+function daylightGain(d, geo) {
+  if (!geo) return null;
+  const y = d.getFullYear();
+  const north = geo.lat >= 0;
+  // Shortest day: ~21 Dec in the north, ~21 Jun in the south.
+  let ref = north ? new Date(y, 11, 21) : new Date(y, 5, 21);
+  if (ref > d) ref = north ? new Date(y - 1, 11, 21) : new Date(y - 1, 5, 21);
+  if ((d - ref) / 864e5 > 182) return null; // past midsummer: days are getting shorter
+  const a = daylight(ref, geo);
+  const b = daylight(d, geo);
+  return a && b ? (b - a) / 60000 : null;
 }
 
 /**
  * Everything a template might need, for the moment `d`.
- * opts: { name, hour24, weather (from weather.js) | null, sun: { sunrise, sunset } | null }
+ * opts: { name, hour24, weather (from weather.js) | null, sun: { sunrise, sunset } | null,
+ *         geo | null, senses: { flags, tokens, event } | null (Ambient board) }
  */
-export function context(d, { name, hour24, weather, sun }) {
+export function context(d, { name, hour24, weather, sun, geo, senses }) {
   const now = d.getTime();
   const y = d.getFullYear();
   const mo = d.getMonth();
   const date = d.getDate();
-  const dow = d.getDay();
+  const wd = wakingDay(d);
+  const dow = wd.getDay();
   const h = d.getHours() + d.getMinutes() / 60;
-  const daysInMonth = new Date(y, mo + 1, 0).getDate();
-  const start = new Date(y, 0, 1);
-  const doy = Math.round((new Date(y, mo, date) - start) / 864e5) + 1;
-  const daysInYear = new Date(y, 1, 29).getMonth() === 1 ? 366 : 365;
 
   const tokens = {
     name,
     time: fmtTime(d, hour24),
-    day: DAYS[dow],
+    day: DAYS[d.getDay()],
     month: MONTHS[mo],
-    year: String(y),
-    doy: String(doy),
-    left: String(daysInYear - doy),
-    week: String(isoWeek(d)),
-    monthPct: `${Math.round((date / daysInMonth) * 100)}%`,
-    yearPct: `${Math.round((doy / daysInYear) * 100)}%`,
-    dayPct: `${Math.round((h / 24) * 100)}%`,
   };
-  if (dow === 5 && h < 22) tokens.wknd = `${Math.ceil(24 - h)} hours`;
+  if (dow === 5 && h >= WAKE && h < 17.5) tokens.wknd = fmtDur((18 - h) * 60);
+  if (h >= SLEEP && h < WAKE) {
+    tokens.wakeIn = fmtDur((WAKE - h) * 60);
+  }
 
   const flags = new Set();
   const special = new Set();
   const md = `${mo + 1}-${date}`;
   const SPECIAL = { '1-1': 'newyear', '12-31': 'nye', '12-24': 'xmaseve', '12-25': 'xmas', '10-31': 'halloween', '2-14': 'valentines', '3-14': 'piday', '4-1': 'aprilfools', '2-29': 'leap' };
   if (SPECIAL[md]) special.add(SPECIAL[md]);
-  if (dow === 5 && date === 13) special.add('fri13');
+  if (d.getDay() === 5 && date === 13) special.add('fri13');
   if (date === 1 && mo !== 0) special.add('monthstart');
-  if (date === daysInMonth && mo !== 11) special.add('monthend');
 
   // Sun: prefer the forecast's times, else the computed ones.
   const rise = weather?.today?.sunrise ?? sun?.sunrise?.getTime?.();
@@ -466,37 +380,40 @@ export function context(d, { name, hour24, weather, sun }) {
     dark = now < rise || now > set;
     tokens.sunrise = fmtTime(new Date(rise), hour24);
     tokens.sunset = fmtTime(new Date(set), hour24);
-    const len = Math.round((set - rise) / 60000);
-    tokens.daylight = `${Math.floor(len / 60)}h ${String(len % 60).padStart(2, '0')}m`;
     if (set - now > 0 && set - now <= 75 * 60000) flags.add('sunsetSoon');
-    if (rise - now > 0 && rise - now <= 3 * 3600e3) flags.add('beforeSunrise');
   } else if (weather) {
     dark = !weather.isDay;
   }
   flags.add(dark ? 'dark' : 'light');
 
+  const gain = daylightGain(d, geo);
+  if (gain != null && gain >= 2) {
+    tokens.gain = fmtDur(gain);
+    flags.add('lengthening');
+  }
+
   let wx = null;
   if (weather) {
     const cat = category(weather.code);
     wx = { cat, band: band(weather.feels) };
-    const deg = (v) => `${Math.round(v)}°`;
+    const deg = (v) => `${Math.round(v)}°C`;
     Object.assign(tokens, {
       temp: deg(weather.temp),
       feels: deg(weather.feels),
       hi: deg(weather.today.hi),
       lo: deg(weather.today.lo),
       cond: describe(weather.code),
-      wind: `${Math.round(weather.wind)} ${windUnit}`,
+      wind: `${Math.round(weather.wind)} km/h`,
       uv: String(Math.round(weather.today.uv)),
       hiTmrw: deg(weather.tomorrow.hi),
     });
     const wet = WET.includes(cat) || cat === 'snow';
     if (!wet) flags.add('notWet');
-    if (kmh(weather.wind) >= 30) flags.add('windy');
-    if (weather.humidity >= 80 && toC(weather.temp) >= 24) flags.add('humid');
-    if (weather.today.uv >= 7 && h < 16 && !dark) flags.add('uvHigh');
-    const c = toC(weather.temp);
-    if (!wet && weather.code <= 2 && c >= 18 && c <= 25 && kmh(weather.wind) < 20 && !dark) flags.add('perfect');
+    if (weather.wind >= 30) flags.add('windy');
+    if (weather.humidity >= 80 && weather.temp >= 26) flags.add('humid');
+    if (weather.today.uv >= 8 && h < 16 && !dark) flags.add('uvHigh');
+    const c = weather.feels;
+    if (!wet && weather.code <= 2 && c >= 20 && c <= 28 && weather.wind < 20 && !dark) flags.add('perfect');
     const soon = weather.hourly.filter((x) => x.t > now && x.t <= now + 6 * 3600e3);
     const pop = Math.max(0, ...soon.map((x) => x.pop));
     if (!wet && pop >= 50) {
@@ -505,7 +422,14 @@ export function context(d, { name, hour24, weather, sun }) {
     }
   }
 
-  return { d, dow, slot: slotOf(d), flags, special, wx, tokens, hour24 };
+  let event = null;
+  if (senses) {
+    senses.flags?.forEach((f) => flags.add(f));
+    Object.assign(tokens, senses.tokens);
+    event = senses.event || null;
+  }
+
+  return { d, dow, slot: slotOf(d), flags, special, wx, tokens, hour24, event };
 }
 
 /* ---------------- templates → text ---------------- */
@@ -519,6 +443,7 @@ export function applies(t, c) {
   if (p && !p.includes(c.slot.part)) return false;
   if (t.d && !t.d.includes(c.dow)) return false;
   if (t.s && !c.special.has(t.s)) return false;
+  if (t.e && t.e !== c.event?.type) return false;
   if (t.w && !(c.wx && t.w.includes(c.wx.cat))) return false;
   if (t.k && !(c.wx && t.k.includes(c.wx.band))) return false;
   if (t.f && !t.f.every((f) => c.flags.has(f))) return false;
@@ -533,7 +458,7 @@ export function fill(t, tokens) {
   let m;
   while ((m = re.exec(t.t))) {
     if (m[1]) push(String(tokens[m[1]]), !QUIET.has(m[1]));
-    else if (m[2]) push(m[2], true);
+    else if (m[2]) push(m[2].replace(/\{(\w+)\}/g, (_, k) => tokens[k]), true);
     else push(m[3], false);
   }
   return out;
@@ -547,9 +472,8 @@ const SHORT_END = new Set(['a', 'an', 'the', 'to', 'of', 'and', 'or', 'at', 'is'
  * Break chars into left-aligned lines for a cols×rows board.
  *
  * The fewest lines that fit are used (the board shows only those rows, so the block is
- * always centred). Lines are filled
- * across the board (ragged right), avoiding a stub last line and lines that end on
- * "the", "a"…
+ * always centred). Lines are filled across the board (ragged right), avoiding a stub
+ * last line and lines that end on "the", "a"…
  */
 export function layout(chars, cols, rows) {
   const words = [];
@@ -606,21 +530,19 @@ export function layout(chars, cols, rows) {
 /* ---------------- choosing ---------------- */
 
 const WORST_TIME = { false: '12:59pm', true: '23:59' };
-
-/** Would `t` fit on the board for the whole slot (allowing for the longest time string)? */
 const PLAIN = new Set(['name', 'time']);
 const WORST_TOKENS = (c) => ({ ...c.tokens, time: WORST_TIME[!!c.hour24] });
 
 /**
- * The full message: template `t` plus, when it fits, one live fact from TAILS that
- * doesn't repeat what the template already says. `seed` keeps the choice stable.
+ * The full message: template `t` plus, now and then (when it fits), one live fact from
+ * TAILS that doesn't repeat what the template already says. `seed` keeps it stable.
  */
 export function compose(t, c, cols, rows, seed = '') {
+  if (t.e || t.top || hash(`${seed}|tail`) / 2 ** 32 >= TAIL_ODDS) return fill(t, c.tokens);
   const own = new Set(tokensOf(t).filter((k) => !PLAIN.has(k)));
-  const dull = (k) => /^(0|100)%$/.test(c.tokens[k]); // "2026 is 0% done"
-  const tails = TAILS.filter((x) => applies(x, c) && !tokensOf(x).some((k) => own.has(k) || dull(k)))
+  const tails = TAILS.filter((x) => applies(x, c) && !tokensOf(x).some((k) => own.has(k)))
     .map((x) => ({ x, r: hash(seed + x.id) }))
-    .sort((a, b) => (a.r < b.r ? -1 : 1));
+    .sort((a, b) => a.r - b.r);
   for (const { x } of tails) {
     const join = (tokens) => [...fill(t, tokens), { ch: ' ', hi: false }, ...fill(x, tokens)];
     if (layout(join(WORST_TOKENS(c)), cols, rows)) return join(c.tokens);
@@ -629,29 +551,42 @@ export function compose(t, c, cols, rows, seed = '') {
 }
 
 export function fits(t, c, cols, rows) {
-  const tokens = { ...c.tokens, time: WORST_TIME[!!c.hour24] };
-  return !!layout(fill(t, tokens), cols, rows);
+  return !!layout(fill(t, WORST_TOKENS(c)), cols, rows);
 }
 
-// How strongly a template competes when it applies. Special dates nearly always show
-// up on the day; notable weather comes next, then weekday- and weather-flavoured lines.
+// How strongly a template competes when it applies. Special dates nearly always show up
+// on the day; notable weather and things the sensors noticed come next. Everything
+// else (time of day, weekday, ordinary weather) competes evenly, so most messages are
+// simply about the time.
 const NOTABLE_W = ['fog', 'drizzle', 'rain', 'downpour', 'snow', 'storm'];
-const NOTABLE_K = ['freezing', 'cold', 'hot'];
-const NOTABLE_F = ['windy', 'humid', 'uvHigh', 'perfect', 'rainLater', 'sunsetSoon', 'beforeSunrise'];
-const WX_TOKEN = /\{(temp|feels|hi|lo|cond|wind|uv|hiTmrw|rain)\}/;
+const NOTABLE_F = ['windy', 'humid', 'uvHigh', 'perfect', 'rainLater', 'sunsetSoon', 'knock', 'lively', 'roomDark'];
 function weight(t) {
   if (t.s) return 40;
-  if (t.w?.some((w) => NOTABLE_W.includes(w)) || t.f?.some((f) => NOTABLE_F.includes(f))) return 6;
-  if (t.k?.some((k) => NOTABLE_K.includes(k))) return 5;
-  if (t.w || t.k || t.d || WX_TOKEN.test(t.t)) return 2;
+  if (t.w?.some((w) => NOTABLE_W.includes(w)) || t.f?.some((f) => NOTABLE_F.includes(f))) return 3;
+  if (t.k?.some((k) => k === 'freezing' || k === 'hot')) return 2;
   return 1;
 }
 
+function pick(pool) {
+  const w = pool.map(weight);
+  let r = Math.random() * w.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < pool.length; i++) if ((r -= w[i]) <= 0) return pool[i];
+  return pool[pool.length - 1];
+}
 
 /** Pick a template for context `c`, avoiding the most recently shown ids (newest first in `recent`). */
 export function choose(c, recent, cols, rows) {
   const ok = TEMPLATES.filter((t) => applies(t, c) && fits(t, c, cols, rows));
   if (!ok.length) return null;
+  // A sensor event or a setup hint wins outright; prefer one not shown lately.
+  const urgent = ok.filter((t) => t.e || t.top);
+  if (urgent.length) {
+    const fresh = urgent.filter((t) => !recent.slice(0, 6).includes(t.id));
+    const pool = (fresh.length ? fresh : urgent);
+    // Lines written for this exact situation (e.g. coming back in the morning) go first.
+    const best = Math.max(...pool.map((t) => (t.f || []).length));
+    return pick(pool.filter((t) => (t.f || []).length === best));
+  }
   // Exclude recent history, newest first, but keep a quarter of the options open so the
   // order never settles into a fixed rotation.
   const ids = new Set(ok.map((t) => t.id));
@@ -662,11 +597,7 @@ export function choose(c, recent, cols, rows) {
     if (avoid.size >= ok.length - keep) break;
     avoid.add(id);
   }
-  const pool = ok.filter((t) => !avoid.has(t.id));
-  const w = pool.map(weight);
-  let r = Math.random() * w.reduce((a, b) => a + b, 0);
-  for (let i = 0; i < pool.length; i++) if ((r -= w[i]) <= 0) return pool[i];
-  return pool[pool.length - 1];
+  return pick(ok.filter((t) => !avoid.has(t.id)));
 }
 
 export const byId = (id) => TEMPLATES.find((t) => t.id === id);

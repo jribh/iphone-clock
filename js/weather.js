@@ -6,10 +6,7 @@ const FRESH = 30 * 60e3;
 const MAX_AGE = 3 * 3600e3;
 const RETRY = 5 * 60e3;
 
-// °F / mph where that's the local convention: the US and its territories, Liberia, Myanmar.
-// Decided by time zone, not language: plenty of phones outside the US are set to US English.
-const ZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; } })();
-export const IMPERIAL = /^(America\/(New_York|Detroit|Chicago|Denver|Phoenix|Boise|Los_Angeles|Anchorage|Juneau|Sitka|Yakutat|Nome|Metlakatla|Adak|Menominee|Puerto_Rico|St_Thomas|Indiana\/\w+|Kentucky\/\w+|North_Dakota\/\w+)|Pacific\/(Honolulu|Guam|Saipan|Pago_Pago)|US\/\w+|Africa\/Monrovia|Asia\/(Yangon|Rangoon))$/.test(ZONE);
+// Always metric: °C and km/h.
 
 let state = load();
 let inflight = false;
@@ -28,7 +25,7 @@ export function onWeather(fn) {
 /** Latest weather for `geo`, or null. Kicks off a refresh when stale. */
 export function getWeather(geo) {
   if (!geo) return null;
-  const same = state && state.lat === geo.lat && state.lon === geo.lon && state.imperial === IMPERIAL;
+  const same = state && state.lat === geo.lat && state.lon === geo.lon && state.metric;
   const age = same ? Date.now() - state.at : Infinity;
   if (age > FRESH && !inflight && Date.now() - lastTry > RETRY && navigator.onLine !== false) refresh(geo);
   return same && age < MAX_AGE ? state.data : null;
@@ -46,13 +43,12 @@ async function refresh(geo) {
     timezone: 'auto',
     timeformat: 'unixtime',
     forecast_days: 2,
-    ...(IMPERIAL ? { temperature_unit: 'fahrenheit', wind_speed_unit: 'mph' } : {}),
   });
   try {
     const res = await fetch(`https://api.open-meteo.com/v1/forecast?${q}`);
     if (!res.ok) throw new Error(res.status);
     const j = await res.json();
-    state = { at: Date.now(), lat: geo.lat, lon: geo.lon, imperial: IMPERIAL, data: normalise(j) };
+    state = { at: Date.now(), lat: geo.lat, lon: geo.lon, metric: true, data: normalise(j) };
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
     listeners.forEach((fn) => fn());
   } catch {
@@ -103,17 +99,15 @@ const WORDS = {
 };
 export const describe = (code) => WORDS[code] || 'cloudy';
 
-/** Temperature band, from the "feels like" temperature (always judged in °C). */
+/**
+ * Temperature band from the "feels like" temperature, in °C. Tuned for a warm climate:
+ * 15 °C is a sweater, not a crisis.
+ */
 export function band(feels) {
-  const c = IMPERIAL ? ((feels - 32) * 5) / 9 : feels;
-  if (c < 0) return 'freezing';
-  if (c < 8) return 'cold';
-  if (c < 16) return 'cool';
-  if (c < 25) return 'mild';
-  if (c < 32) return 'warm';
+  if (feels < 3) return 'freezing';
+  if (feels < 11) return 'cold';
+  if (feels < 18) return 'chilly';
+  if (feels < 27) return 'pleasant';
+  if (feels < 33) return 'warm';
   return 'hot';
 }
-
-export const toC = (t) => (IMPERIAL ? ((t - 32) * 5) / 9 : t);
-export const kmh = (w) => (IMPERIAL ? w * 1.609 : w);
-export const windUnit = IMPERIAL ? 'mph' : 'km/h';

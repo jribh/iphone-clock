@@ -1,6 +1,6 @@
 // Network-first service worker: always serves the latest version when online,
 // falls back to the last good copy so the clock still launches without Wi-Fi.
-const CACHE = 'aod-clock-v7';
+const CACHE = 'aod-clock-v8';
 const ASSETS = [
   './',
   'index.html',
@@ -11,9 +11,11 @@ const ASSETS = [
   'js/font5x7.js',
   'js/weather.js',
   'js/messages.js',
+  'js/sensors.js',
   'js/styles/float.js',
   'js/styles/matrix.js',
   'js/styles/board.js',
+  'js/styles/ambient.js',
   'manifest.webmanifest',
   'fonts/nunito-black-digits.woff2',
   'icons/icon-180.png',

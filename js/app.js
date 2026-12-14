@@ -3,20 +3,24 @@ import { clamp } from './util.js';
 import Float from './styles/float.js';
 import Matrix from './styles/matrix.js';
 import Board from './styles/board.js';
+import Ambient from './styles/ambient.js';
+import { senses } from './sensors.js';
 
 // To add a clock style: write a module with { id, name, create() } and list it here.
-const STYLES = [Float, Matrix, Board];
+const STYLES = [Float, Matrix, Board, Ambient];
 
 const KEY = 'aod-clock/settings';
 const DEFAULTS = {
+  v: 2,                // settings version (see load)
   style: 'float',
-  name: 'Jribh',       // used by the message board
+  name: 'Jribh',       // used by the message boards
   nightMode: 'auto',   // auto | on | off
-  nightStart: '22:00',
-  nightEnd: '07:00',
+  nightStart: '20:00',
+  nightEnd: '06:00',
   nightLevel: 75,      // % brightness of the red night palette
   hour24: false,
   geo: null,           // { lat, lon } rounded to ~1 km, only if the user taps "Use location"
+  senses: { cam: false, mic: false, motion: false }, // Ambient board's sensors
 };
 const EVENING = 0.35;      // sunset → bedtime: how far toward the night palette
 const RAMP_NIGHT = 30;     // minutes to fade into / out of night
@@ -34,11 +38,15 @@ if (qs.has('style')) settings.style = qs.get('style');
 if (qs.has('h24')) settings.hour24 = qs.get('h24') === '1';
 
 function load() {
-  try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
-  } catch {
-    return { ...DEFAULTS };
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch {}
+  // v1 saved its default night hours (22:00 → 07:00) along with everything else:
+  // move those to the new defaults, but keep hours the user chose themselves.
+  if ((saved.v || 1) < 2 && saved.nightStart === '22:00' && saved.nightEnd === '07:00') {
+    delete saved.nightStart;
+    delete saved.nightEnd;
   }
+  return { ...DEFAULTS, ...saved, v: DEFAULTS.v, senses: { ...DEFAULTS.senses, ...saved.senses } };
 }
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {}
@@ -95,10 +103,12 @@ function nightFactor(d) {
     const lead = (start - ss + 1440) % 1440; // sunset must come before bedtime the same evening
     if (lead > 0 && lead < 720) f = Math.max(f, EVENING * windowFactor(m, ss, end, RAMP_EVENING));
   }
+  // Ambient board: a dark room turns the night palette on, whatever the hour.
+  if (STYLES[idx]?.id === 'ambient') f = Math.max(f, senses.darkFactor());
   return f;
 }
 
-let night = nightFactor(now());
+let night = 0;
 function applyTheme(d = now()) {
   night = Math.round(nightFactor(d) * 200) / 200;
   cur?.theme(night, settings.nightLevel / 100);
@@ -136,11 +146,12 @@ function mount(i, dir = 0, axis = 'x') {
   settings.style = STYLES[i].id;
   save();
 
-  inst.theme(night, settings.nightLevel / 100);
+  applyTheme();
   shift.append(inst.el);
   inst.layout(env);
   inst.update(timeOf(now()));
   $('#hud-style').textContent = STYLES[i].name;
+  if (hudOpen()) syncHud();
 
   if (prev && dir) {
     const T = axis === 'y' ? 'translateY' : 'translateX';
@@ -178,7 +189,9 @@ function tick() {
     cur.update(timeOf(d));
     pixelShift(d);
   }
-  if (d.getSeconds() % 10 === 0) applyTheme(d);
+  // Every 10 s, or every second while a dark room fades the night palette in or out.
+  const fading = senses.darkFactor() % 1 !== 0;
+  if (d.getSeconds() % 10 === 0 || fading) applyTheme(d);
   if (sizeDrifted()) layoutNow();
   clearTimeout(timer);
   timer = setTimeout(tick, 1000 - (Date.now() % 1000) + 20);
@@ -217,7 +230,11 @@ async function keepAwake() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible') return;
+  if (document.visibilityState !== 'visible') {
+    senses.pause();
+    return;
+  }
+  senses.resume();
   keepAwake();
   lastMinute = -1;
   tick();
@@ -231,6 +248,7 @@ const hudOpen = () => document.body.classList.contains('hud-open');
 
 addEventListener('pointerdown', (e) => {
   if (!lock) keepAwake(); // a user gesture lets the wake lock through if it was refused at launch
+  senses.touch();         // you're here; and a gesture lets iOS start audio / motion
   if (e.target.closest('.panel')) return;
   touch = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId, moved: false };
 });
@@ -289,7 +307,7 @@ document.addEventListener('contextmenu', (e) => e.preventDefault());
 let hudTimer;
 function armHud() {
   clearTimeout(hudTimer);
-  hudTimer = setTimeout(closeHud, 15000);
+  hudTimer = setTimeout(closeHud, qs.has('hud') ? 1e9 : 15000);
 }
 function openHud() {
   hud.hidden = false;
@@ -307,7 +325,10 @@ function toggleHud() {
 }
 
 function syncHud() {
-  hud.querySelectorAll('.seg').forEach((seg) => {
+  const ambient = STYLES[idx].id === 'ambient';
+  $('#senses-row').hidden = !ambient;
+  $('#senses').querySelectorAll('button').forEach((b) => b.classList.toggle('sel', !!senses.want[b.dataset.k]));
+  hud.querySelectorAll('.seg[data-key]').forEach((seg) => {
     const v = String(seg.dataset.key === 'hour24' ? Number(settings.hour24) : settings[seg.dataset.key]);
     seg.querySelectorAll('button').forEach((b) => b.classList.toggle('sel', b.dataset.v === v));
   });
@@ -325,6 +346,7 @@ function renderStatus() {
   const el = $('#status');
   if (!el) return;
   const parts = [];
+  if (STYLES[idx].id === 'ambient') parts.push(...senses.describe());
   if (lockState === 'on') parts.push('Screen kept awake');
   else if (lockState === 'unsupported') parts.push('Set Auto-Lock to Never to keep the screen on');
   else parts.push('Tap once to keep the screen awake');
@@ -339,7 +361,7 @@ hud.addEventListener('input', armHud);
 hud.addEventListener('focusin', () => clearTimeout(hudTimer));
 hud.addEventListener('focusout', armHud);
 
-hud.querySelectorAll('.seg').forEach((seg) =>
+hud.querySelectorAll('.seg[data-key]').forEach((seg) =>
   seg.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -364,6 +386,19 @@ for (const id of ['nightStart', 'nightEnd']) {
     renderStatus();
   });
 }
+
+// Senses (Ambient board). Toggled from a tap, so iOS can ask for permission.
+$('#senses').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (b) senses.toggle(b.dataset.k, !senses.want[b.dataset.k]);
+});
+senses.configure(settings.senses);
+senses.addEventListener('change', () => {
+  settings.senses = { ...senses.want };
+  save();
+  applyTheme();
+  if (hudOpen()) syncHud();
+});
 
 $('#nightLevel').addEventListener('input', (e) => {
   settings.nightLevel = Number(e.target.value);
@@ -441,6 +476,7 @@ applyTheme();
 tick();
 keepAwake();
 document.fonts?.ready.then(relayout);
+if (qs.has('hud')) openHud();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});

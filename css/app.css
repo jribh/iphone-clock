@@ -125,7 +125,7 @@ body.hud-open #stage { opacity: .28; }
 @media (prefers-reduced-motion: reduce) {
   .float .pop.in { animation: none; }
   .float .pop.out { animation: none; opacity: 0; }
-  .float .slot, .float .world.ready, .layer.sliding, #shift { transition: none; }
+  .float .slot, .float .world.ready, .layer.sliding, #shift, #stage, #hud { transition: none; }
 }
 
 /* ------------------------------------------------------------------
@@ -170,6 +170,21 @@ body.hud-open #stage { opacity: .28; }
 .board .glow { mix-blend-mode: screen; transition: opacity 2s linear; }
 
 /* ------------------------------------------------------------------
+   Style: Ambient (message board + sound-reactive edge glow)
+   ------------------------------------------------------------------ */
+
+.ambient .edge {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  transition: opacity 3s ease;
+}
+.ambient .board { transition: opacity 3s ease; }
+
+/* ------------------------------------------------------------------
    Settings HUD
    ------------------------------------------------------------------ */
 
@@ -204,6 +219,7 @@ body.hud-open #hud { opacity: 1; }
   min-height: 38px;
   border-top: 1px solid var(--hud-line);
 }
+#hud .row[hidden] { display: none; }
 #hud .row.head { border-top: 0; color: var(--hud-hi); font-weight: 600; }
 #hud .hint { color: var(--hud-fg); font-weight: 400; }
 #hud .row.status { min-height: 32px; font-size: 12px; justify-content: flex-start; }
